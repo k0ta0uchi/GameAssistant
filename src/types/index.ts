@@ -748,9 +748,17 @@ export interface OverlaySettings {
   display_mode: "typewriter" | "instant";
   typewriter_speed: number;
   hide_delay_seconds: number;
-  layout: "avatar_left" | "avatar_right" | "avatar_top" | "text_only";
+  layout: string;
   avatar_size: number;
   avatar_border_radius: number;
+  avatar_x?: number;
+  avatar_y?: number;
+  avatar_width?: number;
+  avatar_height?: number;
+  bubble_x?: number;
+  bubble_y?: number;
+  bubble_width?: number;
+  bubble_height?: number;
   idle_media_path: string;
   talking_media_path: string;
 }

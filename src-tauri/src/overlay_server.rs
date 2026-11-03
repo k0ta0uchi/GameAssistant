@@ -40,7 +40,7 @@ fn default_stroke_color() -> String {
 }
 
 fn default_stroke_width() -> u32 {
-    4
+    2
 }
 
 fn default_shadow_color() -> String {
@@ -76,15 +76,48 @@ fn default_hide_delay_seconds() -> i32 {
 }
 
 fn default_layout() -> String {
-    "avatar_left".to_string()
+    "custom".to_string()
 }
 
 fn default_avatar_size() -> u32 {
-    180
+    200
 }
 
 fn default_avatar_border_radius() -> u32 {
     16
+}
+
+// Positioning defaults (1920x1080 canvas)
+fn default_avatar_x() -> i32 {
+    60
+}
+
+fn default_avatar_y() -> i32 {
+    820
+}
+
+fn default_avatar_width() -> u32 {
+    200
+}
+
+fn default_avatar_height() -> u32 {
+    200
+}
+
+fn default_bubble_x() -> i32 {
+    280
+}
+
+fn default_bubble_y() -> i32 {
+    820
+}
+
+fn default_bubble_width() -> u32 {
+    900
+}
+
+fn default_bubble_height() -> u32 {
+    0 // 0 = auto
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -130,13 +163,31 @@ pub struct OverlaySettings {
     #[serde(default = "default_hide_delay_seconds")]
     pub hide_delay_seconds: i32,
 
-    // Layout
+    // Layout & Positioning (1920x1080 canvas)
     #[serde(default = "default_layout")]
     pub layout: String,
     #[serde(default = "default_avatar_size")]
     pub avatar_size: u32,
     #[serde(default = "default_avatar_border_radius")]
     pub avatar_border_radius: u32,
+
+    #[serde(default = "default_avatar_x")]
+    pub avatar_x: i32,
+    #[serde(default = "default_avatar_y")]
+    pub avatar_y: i32,
+    #[serde(default = "default_avatar_width")]
+    pub avatar_width: u32,
+    #[serde(default = "default_avatar_height")]
+    pub avatar_height: u32,
+
+    #[serde(default = "default_bubble_x")]
+    pub bubble_x: i32,
+    #[serde(default = "default_bubble_y")]
+    pub bubble_y: i32,
+    #[serde(default = "default_bubble_width")]
+    pub bubble_width: u32,
+    #[serde(default = "default_bubble_height")]
+    pub bubble_height: u32,
 
     // Motion Media (MP4 / GIF)
     #[serde(default)]
@@ -168,6 +219,14 @@ impl Default for OverlaySettings {
             layout: default_layout(),
             avatar_size: default_avatar_size(),
             avatar_border_radius: default_avatar_border_radius(),
+            avatar_x: default_avatar_x(),
+            avatar_y: default_avatar_y(),
+            avatar_width: default_avatar_width(),
+            avatar_height: default_avatar_height(),
+            bubble_x: default_bubble_x(),
+            bubble_y: default_bubble_y(),
+            bubble_width: default_bubble_width(),
+            bubble_height: default_bubble_height(),
             idle_media_path: String::new(),
             talking_media_path: String::new(),
         }
@@ -567,44 +626,26 @@ const OVERLAY_HTML: &str = r#"<!DOCTYPE html>
       overflow: hidden;
       width: 100vw;
       height: 100vh;
-      display: flex;
-      align-items: flex-end;
-      justify-content: flex-start;
-      padding: 32px;
+      position: relative;
       font-family: 'Noto Sans JP', Meiryo, sans-serif;
     }
-    #overlay-wrapper {
-      display: flex;
-      gap: 20px;
-      align-items: flex-end;
-      max-width: 90vw;
-      transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-    }
-    #overlay-wrapper.layout-avatar_left {
-      flex-direction: row;
-      align-items: flex-end;
-    }
-    #overlay-wrapper.layout-avatar_right {
-      flex-direction: row-reverse;
-      align-items: flex-end;
-    }
-    #overlay-wrapper.layout-avatar_top {
-      flex-direction: column;
-      align-items: flex-start;
-    }
-    #overlay-wrapper.layout-text_only #avatar-box {
-      display: none !important;
+    #overlay-viewport {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      pointer-events: none;
     }
 
     /* Avatar Motion Container */
     #avatar-box {
-      position: relative;
-      flex-shrink: 0;
+      position: absolute;
       overflow: hidden;
       display: flex;
       align-items: center;
       justify-content: center;
       transition: transform 0.25s ease, opacity 0.25s ease;
+      z-index: 10;
     }
     #avatar-box video, #avatar-box img {
       width: 100%;
@@ -615,17 +656,17 @@ const OVERLAY_HTML: &str = r#"<!DOCTYPE html>
 
     /* Speech Bubble Box */
     #bubble-box {
-      position: relative;
+      position: absolute;
       opacity: 0;
-      transform: translateY(12px) scale(0.98);
+      transform: translateY(10px) scale(0.98);
       transition: opacity 0.35s cubic-bezier(0.16, 1, 0.3, 1), transform 0.35s cubic-bezier(0.16, 1, 0.3, 1);
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
       box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
       border: 1px solid rgba(255, 255, 255, 0.18);
-      max-width: 820px;
       word-break: break-word;
       line-height: 1.5;
+      z-index: 20;
     }
     #bubble-box.visible {
       opacity: 1;
@@ -636,6 +677,8 @@ const OVERLAY_HTML: &str = r#"<!DOCTYPE html>
       display: inline;
       line-height: 1.45;
       letter-spacing: 0.03em;
+      paint-order: stroke fill;
+      -webkit-text-stroke: 2px #000000;
     }
 
     .typing-cursor {
@@ -654,7 +697,7 @@ const OVERLAY_HTML: &str = r#"<!DOCTYPE html>
   </style>
 </head>
 <body>
-  <div id="overlay-wrapper" class="layout-avatar_left">
+  <div id="overlay-viewport">
     <div id="avatar-box">
       <video id="avatar-idle-video" playsinline muted loop style="display:none;"></video>
       <img id="avatar-idle-img" style="display:none;" />
@@ -667,7 +710,7 @@ const OVERLAY_HTML: &str = r#"<!DOCTYPE html>
   </div>
 
   <script>
-    const wrapperEl = document.getElementById('overlay-wrapper');
+    const viewportEl = document.getElementById('overlay-viewport');
     const avatarBox = document.getElementById('avatar-box');
     const idleVideo = document.getElementById('avatar-idle-video');
     const idleImg = document.getElementById('avatar-idle-img');
@@ -686,32 +729,24 @@ const OVERLAY_HTML: &str = r#"<!DOCTYPE html>
       if (!settings) return;
       currentSettings = settings;
 
-      // Layout
-      wrapperEl.className = 'layout-' + (settings.layout || 'avatar_left');
-
-      // Typography
+      // Typography with paint-order to prevent text fill crushing
       bubbleText.style.fontFamily = settings.font_family || 'Noto Sans JP, Meiryo, sans-serif';
       bubbleText.style.fontSize = (settings.font_size || 32) + 'px';
       bubbleText.style.fontWeight = settings.font_weight || 'bold';
       bubbleText.style.color = settings.text_color || '#ffffff';
+      bubbleText.style.paintOrder = 'stroke fill';
 
       // Outline (Stroke)
-      const strokeWidth = Number(settings.stroke_width || 0);
+      const strokeWidth = Number(settings.stroke_width ?? 2);
       const strokeColor = settings.stroke_color || '#000000';
       bubbleText.style.webkitTextStroke = strokeWidth > 0 ? (strokeWidth + 'px ' + strokeColor) : '0';
 
-      // Layered Shadow for high-contrast visibility
-      let textShadow = '';
-      if (strokeWidth > 0) {
-        const w = strokeWidth;
-        const c = strokeColor;
-        textShadow = `${-w}px ${-w}px 0 ${c}, ${w}px ${-w}px 0 ${c}, ${-w}px ${w}px 0 ${c}, ${w}px ${w}px 0 ${c}, 0 ${-w}px 0 ${c}, 0 ${w}px 0 ${c}, ${-w}px 0 0 ${c}, ${w}px 0 0 ${c}`;
-      }
+      // Drop Shadow without layered offset crush
       if (settings.enable_shadow) {
-        const shadowPart = `0 4px 16px ${settings.shadow_color || 'rgba(0,0,0,0.8)'}`;
-        textShadow = textShadow ? `${textShadow}, ${shadowPart}` : shadowPart;
+        bubbleText.style.textShadow = '0 2px 10px ' + (settings.shadow_color || 'rgba(0, 0, 0, 0.75)');
+      } else {
+        bubbleText.style.textShadow = 'none';
       }
-      bubbleText.style.textShadow = textShadow;
 
       // Bubble Box Style
       bubbleBox.style.backgroundColor = settings.bubble_bg_color || 'rgba(15, 17, 23, 0.85)';
@@ -719,11 +754,28 @@ const OVERLAY_HTML: &str = r#"<!DOCTYPE html>
       bubbleBox.style.borderRadius = (settings.bubble_border_radius ?? 16) + 'px';
       bubbleBox.style.padding = (settings.bubble_padding ?? 18) + 'px';
 
-      // Avatar box size
-      const avatarSize = settings.avatar_size || 180;
-      avatarBox.style.width = avatarSize + 'px';
-      avatarBox.style.height = avatarSize + 'px';
+      // Positioning & Sizing (1920x1080 canvas coordinates)
+      const avX = settings.avatar_x ?? 60;
+      const avY = settings.avatar_y ?? 820;
+      const avW = settings.avatar_width || settings.avatar_size || 200;
+      const avH = settings.avatar_height || settings.avatar_size || 200;
+      avatarBox.style.left = avX + 'px';
+      avatarBox.style.top = avY + 'px';
+      avatarBox.style.width = avW + 'px';
+      avatarBox.style.height = avH + 'px';
       avatarBox.style.borderRadius = (settings.avatar_border_radius ?? 16) + 'px';
+
+      const bbX = settings.bubble_x ?? 280;
+      const bbY = settings.bubble_y ?? 820;
+      const bbW = settings.bubble_width || 900;
+      bubbleBox.style.left = bbX + 'px';
+      bubbleBox.style.top = bbY + 'px';
+      bubbleBox.style.width = bbW + 'px';
+      if (settings.bubble_height && settings.bubble_height > 0) {
+        bubbleBox.style.height = settings.bubble_height + 'px';
+      } else {
+        bubbleBox.style.height = 'auto';
+      }
 
       // Media sources
       setupMediaSource(idleVideo, idleImg, settings.idle_media_path);
@@ -944,12 +996,20 @@ mod tests {
         assert_eq!(settings.font_weight, "bold");
         assert_eq!(settings.text_color, "#ffffff");
         assert_eq!(settings.stroke_color, "#000000");
-        assert_eq!(settings.stroke_width, 4);
+        assert_eq!(settings.stroke_width, 2);
         assert!(settings.enable_shadow);
         assert_eq!(settings.display_mode, "typewriter");
         assert_eq!(settings.typewriter_speed, 40);
         assert_eq!(settings.hide_delay_seconds, 4);
-        assert_eq!(settings.layout, "avatar_left");
+        assert_eq!(settings.layout, "custom");
+        assert_eq!(settings.avatar_x, 60);
+        assert_eq!(settings.avatar_y, 820);
+        assert_eq!(settings.avatar_width, 200);
+        assert_eq!(settings.avatar_height, 200);
+        assert_eq!(settings.bubble_x, 280);
+        assert_eq!(settings.bubble_y, 820);
+        assert_eq!(settings.bubble_width, 900);
+        assert_eq!(settings.bubble_height, 0);
         assert!(settings.idle_media_path.is_empty());
         assert!(settings.talking_media_path.is_empty());
     }
@@ -959,6 +1019,9 @@ mod tests {
         let mut settings = OverlaySettings::default();
         settings.font_size = 48;
         settings.text_color = "#ffff00".to_string();
+        settings.avatar_x = 100;
+        settings.avatar_y = 700;
+        settings.bubble_width = 1200;
         settings.idle_media_path = "C:/test/idle.gif".to_string();
         settings.talking_media_path = "C:/test/talking.mp4".to_string();
 
@@ -968,6 +1031,9 @@ mod tests {
 
         assert_eq!(deserialized.font_size, 48);
         assert_eq!(deserialized.text_color, "#ffff00");
+        assert_eq!(deserialized.avatar_x, 100);
+        assert_eq!(deserialized.avatar_y, 700);
+        assert_eq!(deserialized.bubble_width, 1200);
         assert_eq!(deserialized.idle_media_path, "C:/test/idle.gif");
         assert_eq!(deserialized.talking_media_path, "C:/test/talking.mp4");
     }

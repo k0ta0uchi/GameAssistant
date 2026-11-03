@@ -10,10 +10,13 @@ import {
   FolderOpen,
   Eye,
   Type,
-  Layout,
   Clock,
   Film,
   ExternalLink,
+  Move,
+  Sliders,
+  Grid,
+  RotateCcw,
 } from "lucide-react";
 import { OverlaySettings, OverlayStatusResponse } from "../../types";
 
@@ -25,7 +28,7 @@ const DEFAULT_SETTINGS: OverlaySettings = {
   font_weight: "bold",
   text_color: "#ffffff",
   stroke_color: "#000000",
-  stroke_width: 4,
+  stroke_width: 2,
   enable_shadow: true,
   shadow_color: "rgba(0, 0, 0, 0.75)",
   bubble_bg_color: "rgba(15, 17, 23, 0.85)",
@@ -35,9 +38,17 @@ const DEFAULT_SETTINGS: OverlaySettings = {
   display_mode: "typewriter",
   typewriter_speed: 40,
   hide_delay_seconds: 4,
-  layout: "avatar_left",
-  avatar_size: 180,
+  layout: "custom",
+  avatar_size: 200,
   avatar_border_radius: 16,
+  avatar_x: 60,
+  avatar_y: 820,
+  avatar_width: 200,
+  avatar_height: 200,
+  bubble_x: 280,
+  bubble_y: 820,
+  bubble_width: 900,
+  bubble_height: 0,
   idle_media_path: "",
   talking_media_path: "",
 };
@@ -50,17 +61,50 @@ const FONT_PRESETS = [
   "sans-serif",
 ];
 
+interface DragState {
+  target: "avatar" | "bubble";
+  startX: number;
+  startY: number;
+  origX: number;
+  origY: number;
+}
+
 export const OverlayTab: React.FC = () => {
   const [settings, setSettings] = useState<OverlaySettings>(DEFAULT_SETTINGS);
   const [serverUrl, setServerUrl] = useState<string>("http://127.0.0.1:18085/overlay");
   const [copied, setCopied] = useState<boolean>(false);
   const [isTestingSpeech, setIsTestingSpeech] = useState<boolean>(false);
   const [previewSpeaking, setPreviewSpeaking] = useState<boolean>(false);
+  const [showGridGuide, setShowGridGuide] = useState<boolean>(true);
   const [previewText, setPreviewText] = useState<string>(
-    "こんにちは！OBSオーバーレイの表示テストです。フォントや縁取りが反映されます！"
+    "こんにちは！OBSオーバーレイの表示テストです。文字の縁取りや位置を自由に調整できます！"
   );
   const [previewTypedText, setPreviewTypedText] = useState<string>("");
   const typingTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  // 1920x1080 preview scaling
+  const previewContainerRef = useRef<HTMLDivElement>(null);
+  const [previewScale, setPreviewScale] = useState<number>(0.4);
+
+  // Drag state for interactive placement
+  const [dragState, setDragState] = useState<DragState | null>(null);
+
+  // Measure container and compute 1920x1080 scale
+  useEffect(() => {
+    const updateScale = () => {
+      if (previewContainerRef.current) {
+        const width = previewContainerRef.current.clientWidth;
+        setPreviewScale(width / 1920);
+      }
+    };
+
+    updateScale();
+    const observer = new ResizeObserver(() => updateScale());
+    if (previewContainerRef.current) {
+      observer.observe(previewContainerRef.current);
+    }
+    return () => observer.disconnect();
+  }, []);
 
   // Load status and settings on mount
   const fetchStatus = useCallback(async () => {
@@ -146,6 +190,72 @@ export const OverlayTab: React.FC = () => {
     }
   };
 
+  // Preset positioning
+  const applyPresetLayout = (preset: "bottom_left" | "bottom_right" | "bottom_center" | "top_left" | "top_right") => {
+    let newSettings: OverlaySettings;
+    const avW = settings.avatar_width || 200;
+    const avH = settings.avatar_height || 200;
+    const bbW = settings.bubble_width || 900;
+
+    switch (preset) {
+      case "bottom_left":
+        newSettings = {
+          ...settings,
+          layout: "custom",
+          avatar_x: 60,
+          avatar_y: 1080 - avH - 60,
+          bubble_x: 60 + avW + 20,
+          bubble_y: 1080 - avH - 60,
+        };
+        break;
+      case "bottom_right":
+        newSettings = {
+          ...settings,
+          layout: "custom",
+          avatar_x: 1920 - avW - 60,
+          avatar_y: 1080 - avH - 60,
+          bubble_x: 1920 - avW - 60 - bbW - 20,
+          bubble_y: 1080 - avH - 60,
+        };
+        break;
+      case "bottom_center":
+        const totalW = avW + 20 + bbW;
+        const startX = Math.round((1920 - totalW) / 2);
+        newSettings = {
+          ...settings,
+          layout: "custom",
+          avatar_x: startX,
+          avatar_y: 1080 - avH - 60,
+          bubble_x: startX + avW + 20,
+          bubble_y: 1080 - avH - 60,
+        };
+        break;
+      case "top_left":
+        newSettings = {
+          ...settings,
+          layout: "custom",
+          avatar_x: 60,
+          avatar_y: 60,
+          bubble_x: 60 + avW + 20,
+          bubble_y: 60,
+        };
+        break;
+      case "top_right":
+        newSettings = {
+          ...settings,
+          layout: "custom",
+          avatar_x: 1920 - avW - 60,
+          avatar_y: 60,
+          bubble_x: 1920 - avW - 60 - bbW - 20,
+          bubble_y: 60,
+        };
+        break;
+    }
+
+    setSettings(newSettings);
+    void saveSettings(newSettings);
+  };
+
   // Preview typewriter animation simulation
   useEffect(() => {
     if (typingTimerRef.current) {
@@ -174,18 +284,6 @@ export const OverlayTab: React.FC = () => {
     };
   }, [previewText, settings.display_mode, settings.typewriter_speed]);
 
-  // Compute layered text shadow for stroke preview
-  const w = settings.stroke_width || 0;
-  const c = settings.stroke_color || "#000000";
-  let previewTextShadow = "";
-  if (w > 0) {
-    previewTextShadow = `${-w}px ${-w}px 0 ${c}, ${w}px ${-w}px 0 ${c}, ${-w}px ${w}px 0 ${c}, ${w}px ${w}px 0 ${c}, 0 ${-w}px 0 ${c}, 0 ${w}px 0 ${c}, ${-w}px 0 0 ${c}, ${w}px 0 0 ${c}`;
-  }
-  if (settings.enable_shadow) {
-    const shadowPart = `0 4px 16px ${settings.shadow_color || "rgba(0,0,0,0.8)"}`;
-    previewTextShadow = previewTextShadow ? `${previewTextShadow}, ${shadowPart}` : shadowPart;
-  }
-
   // Active preview media path
   const activeMediaPath = previewSpeaking
     ? settings.talking_media_path || settings.idle_media_path
@@ -194,6 +292,65 @@ export const OverlayTab: React.FC = () => {
   const isVideo =
     activeMediaPath &&
     (activeMediaPath.toLowerCase().endsWith(".mp4") || activeMediaPath.toLowerCase().endsWith(".webm"));
+
+  // Interactive mouse drag handler on 1920x1080 preview
+  const handleMouseDown = (e: React.MouseEvent, target: "avatar" | "bubble") => {
+    e.preventDefault();
+    e.stopPropagation();
+    const origX = target === "avatar" ? settings.avatar_x ?? 60 : settings.bubble_x ?? 280;
+    const origY = target === "avatar" ? settings.avatar_y ?? 820 : settings.bubble_y ?? 820;
+    setDragState({
+      target,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX,
+      origY,
+    });
+  };
+
+  useEffect(() => {
+    if (!dragState) return;
+
+    const handleMouseMove = (e: MouseEvent) => {
+      if (!dragState || previewScale <= 0) return;
+      const dx = (e.clientX - dragState.startX) / previewScale;
+      const dy = (e.clientY - dragState.startY) / previewScale;
+      const nextX = Math.round(Math.max(0, Math.min(1920, dragState.origX + dx)));
+      const nextY = Math.round(Math.max(0, Math.min(1080, dragState.origY + dy)));
+
+      setSettings((prev) => {
+        if (dragState.target === "avatar") {
+          return { ...prev, avatar_x: nextX, avatar_y: nextY };
+        } else {
+          return { ...prev, bubble_x: nextX, bubble_y: nextY };
+        }
+      });
+    };
+
+    const handleMouseUp = () => {
+      if (dragState) {
+        setDragState(null);
+        void saveSettings(settings);
+      }
+    };
+
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+    return () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+    };
+  }, [dragState, previewScale, settings, saveSettings]);
+
+  const currentAvatarX = settings.avatar_x ?? 60;
+  const currentAvatarY = settings.avatar_y ?? 820;
+  const currentAvatarW = settings.avatar_width || settings.avatar_size || 200;
+  const currentAvatarH = settings.avatar_height || settings.avatar_size || 200;
+
+  const currentBubbleX = settings.bubble_x ?? 280;
+  const currentBubbleY = settings.bubble_y ?? 820;
+  const currentBubbleW = settings.bubble_width || 900;
+  const currentBubbleH = settings.bubble_height && settings.bubble_height > 0 ? settings.bubble_height : undefined;
 
   return (
     <div className="flex flex-col gap-6 text-xs text-[#d0d6e0] pb-6">
@@ -270,18 +427,32 @@ export const OverlayTab: React.FC = () => {
         </div>
 
         <p className="text-[11px] text-[#8a8f98] leading-relaxed">
-          OBS Studio で <strong className="text-white">ソース追加 ➔ ブラウザ</strong> を選択し、上記URLを貼り付けてください。背景は自動で透過されます（幅1920 / 高さ1080 推奨）。
+          OBS Studio で <strong className="text-white">ソース追加 ➔ ブラウザ</strong> を選択し、上記URLを貼り付けてください。
+          推奨解像度は <strong className="text-white">幅 1920 / 高さ 1080</strong> です（背景は自動で完全透過されます）。
         </p>
       </div>
 
-      {/* 2. Live Interactive Preview */}
+      {/* 2. 1920x1080 Full HD Live Interactive Preview */}
       <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Eye className="w-4 h-4 text-[#e4f222]" />
-            <span className="font-semibold text-white">リアルタイムプレビュー</span>
+            <span className="font-semibold text-white">1920 × 1080 FHD リアルタイム配置プレビュー</span>
+            <span className="px-2 py-0.5 text-[10px] rounded bg-[#23252a] text-[#8a8f98]">
+              {Math.round(previewScale * 100)}% 表示
+            </span>
           </div>
           <div className="flex items-center gap-3">
+            <label className="flex items-center gap-1.5 cursor-pointer text-[#8a8f98] hover:text-white transition-colors">
+              <Grid className="w-3.5 h-3.5" />
+              <input
+                type="checkbox"
+                checked={showGridGuide}
+                onChange={(e) => setShowGridGuide(e.target.checked)}
+                className="w-3.5 h-3.5 rounded accent-[#e4f222]"
+              />
+              <span>ガイド線</span>
+            </label>
             <label className="flex items-center gap-1.5 cursor-pointer text-[#8a8f98] hover:text-white transition-colors">
               <input
                 type="checkbox"
@@ -289,106 +460,150 @@ export const OverlayTab: React.FC = () => {
                 onChange={(e) => setPreviewSpeaking(e.target.checked)}
                 className="w-3.5 h-3.5 rounded accent-[#e4f222]"
               />
-              <span>発話中状態をシミュレート</span>
+              <span>発話中をシミュレート</span>
             </label>
             <button
               onClick={() => setPreviewText(previewText + " ")}
               className="text-[#8a8f98] hover:text-white"
-              title="文字送りアニメーションを再生"
+              title="文字送りアニメーションを再実行"
             >
               <RefreshCw className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
 
-        {/* Preview Frame with Checkered Background for Transparency */}
+        {/* 16:9 Aspect Video Container */}
         <div
-          className="relative w-full h-[240px] rounded-[10px] border border-[#23252a] overflow-hidden flex items-end p-6 select-none"
+          ref={previewContainerRef}
+          className="relative w-full aspect-video rounded-[10px] border border-[#23252a] overflow-hidden select-none bg-[#0a0b0d]"
           style={{
             backgroundImage:
-              "linear-gradient(45deg, #18191c 25%, transparent 25%), linear-gradient(-45deg, #18191c 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #18191c 75%), linear-gradient(-45deg, transparent 75%, #18191c 75%)",
-            backgroundSize: "20px 20px",
-            backgroundPosition: "0 0, 0 10px, 10px -10px, -10px 0px",
-            backgroundColor: "#0d0e10",
+              "linear-gradient(45deg, #141518 25%, transparent 25%), linear-gradient(-45deg, #141518 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #141518 75%), linear-gradient(-45deg, transparent 75%, #141518 75%)",
+            backgroundSize: "24px 24px",
+            backgroundPosition: "0 0, 0 12px, 12px -12px, -12px 0px",
           }}
         >
-          {/* Layout Container */}
+          {/* Virtual 1920x1080 Screen Container */}
           <div
-            className={`w-full flex gap-4 items-end transition-all duration-300 ${
-              settings.layout === "avatar_right"
-                ? "flex-row-reverse"
-                : settings.layout === "avatar_top"
-                ? "flex-col items-start"
-                : "flex-row"
-            }`}
+            className="absolute top-0 left-0 w-[1920px] h-[1080px] pointer-events-auto"
+            style={{
+              transform: `scale(${previewScale})`,
+              transformOrigin: "top left",
+            }}
           >
-            {/* Avatar Box (if not text_only and media set) */}
-            {settings.layout !== "text_only" && (
-              <div
-                className="relative flex-shrink-0 flex items-center justify-center overflow-hidden bg-black/40 border border-white/10 shadow-lg"
-                style={{
-                  width: `${Math.min(130, settings.avatar_size * 0.7)}px`,
-                  height: `${Math.min(130, settings.avatar_size * 0.7)}px`,
-                  borderRadius: `${settings.avatar_border_radius}px`,
-                }}
-              >
-                {activeMediaPath ? (
-                  isVideo ? (
-                    <video
-                      src={`http://127.0.0.1:${settings.port || 18085}/media?path=${encodeURIComponent(
-                        activeMediaPath
-                      )}`}
-                      autoPlay
-                      muted
-                      loop
-                      className="w-full h-full object-contain"
-                    />
-                  ) : (
-                    <img
-                      src={`http://127.0.0.1:${settings.port || 18085}/media?path=${encodeURIComponent(
-                        activeMediaPath
-                      )}`}
-                      alt="Avatar"
-                      className="w-full h-full object-contain"
-                    />
-                  )
-                ) : (
-                  <div className="flex flex-col items-center justify-center gap-1 text-[#8a8f98]">
-                    <Film className="w-6 h-6 opacity-40" />
-                    <span className="text-[10px] opacity-60">未設定</span>
-                  </div>
-                )}
-                {/* Status indicator on avatar */}
-                <div
-                  className={`absolute top-1.5 right-1.5 w-2 h-2 rounded-full ${
-                    previewSpeaking ? "bg-[#e4f222] shadow-[0_0_8px_#e4f222]" : "bg-[#8a8f98]/40"
-                  }`}
-                  title={previewSpeaking ? "発話中 (Talking)" : "待機中 (Idle)"}
-                />
+            {/* Guide Grid (1/3 lines & Safe zones) */}
+            {showGridGuide && (
+              <div className="absolute inset-0 pointer-events-none">
+                {/* 1/3 Lines */}
+                <div className="absolute top-[360px] left-0 right-0 h-px bg-white/10 border-t border-dashed border-white/20" />
+                <div className="absolute top-[720px] left-0 right-0 h-px bg-white/10 border-t border-dashed border-white/20" />
+                <div className="absolute left-[640px] top-0 bottom-0 w-px bg-white/10 border-l border-dashed border-white/20" />
+                <div className="absolute left-[1280px] top-0 bottom-0 w-px bg-white/10 border-l border-dashed border-white/20" />
+                {/* Safe Frame Margins */}
+                <div className="absolute inset-[60px] border border-white/10 rounded-lg pointer-events-none" />
+                {/* Corner Resolution Label */}
+                <div className="absolute top-4 left-4 px-2.5 py-1 rounded bg-black/60 border border-white/15 text-white/70 font-mono text-sm tracking-wider">
+                  1920 × 1080 FHD CANVAS
+                </div>
               </div>
             )}
 
-            {/* Speech Bubble */}
+            {/* Avatar Box (Interactive Drag) */}
             <div
-              className="flex-1 max-w-[85%] border backdrop-blur-md shadow-2xl transition-all"
+              onMouseDown={(e) => handleMouseDown(e, "avatar")}
+              className={`absolute cursor-move overflow-hidden flex items-center justify-center bg-black/40 border transition-shadow group ${
+                dragState?.target === "avatar"
+                  ? "border-[#e4f222] ring-2 ring-[#e4f222]/50 shadow-[0_0_24px_rgba(228,242,34,0.4)]"
+                  : "border-white/20 hover:border-[#e4f222]/70 shadow-lg"
+              }`}
               style={{
+                left: `${currentAvatarX}px`,
+                top: `${currentAvatarY}px`,
+                width: `${currentAvatarW}px`,
+                height: `${currentAvatarH}px`,
+                borderRadius: `${settings.avatar_border_radius}px`,
+                zIndex: 10,
+              }}
+            >
+              {activeMediaPath ? (
+                isVideo ? (
+                  <video
+                    src={`http://127.0.0.1:${settings.port || 18085}/media?path=${encodeURIComponent(
+                      activeMediaPath
+                    )}`}
+                    autoPlay
+                    muted
+                    loop
+                    className="w-full h-full object-contain pointer-events-none"
+                  />
+                ) : (
+                  <img
+                    src={`http://127.0.0.1:${settings.port || 18085}/media?path=${encodeURIComponent(
+                      activeMediaPath
+                    )}`}
+                    alt="Avatar"
+                    className="w-full h-full object-contain pointer-events-none"
+                  />
+                )
+              ) : (
+                <div className="flex flex-col items-center justify-center gap-2 text-[#8a8f98] pointer-events-none">
+                  <Film className="w-12 h-12 opacity-50 text-[#e4f222]" />
+                  <span className="text-sm font-medium">アバター動画/画像</span>
+                  <span className="text-xs opacity-60">ドラッグで移動</span>
+                </div>
+              )}
+
+              {/* Status Badge */}
+              <div
+                className={`absolute top-2 right-2 w-3.5 h-3.5 rounded-full ${
+                  previewSpeaking ? "bg-[#e4f222] shadow-[0_0_10px_#e4f222]" : "bg-[#8a8f98]/40"
+                }`}
+                title={previewSpeaking ? "発話中" : "待機中"}
+              />
+
+              {/* Drag Handle Label */}
+              <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded bg-black/80 text-[11px] font-mono text-white/80 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1">
+                <Move className="w-3 h-3" />
+                <span>
+                  {currentAvatarX}, {currentAvatarY}
+                </span>
+              </div>
+            </div>
+
+            {/* Speech Bubble (Interactive Drag) */}
+            <div
+              onMouseDown={(e) => handleMouseDown(e, "bubble")}
+              className={`absolute cursor-move border backdrop-blur-md shadow-2xl transition-shadow group ${
+                dragState?.target === "bubble"
+                  ? "border-[#e4f222] ring-2 ring-[#e4f222]/50 shadow-[0_0_24px_rgba(228,242,34,0.4)]"
+                  : "hover:border-[#e4f222]/70"
+              }`}
+              style={{
+                left: `${currentBubbleX}px`,
+                top: `${currentBubbleY}px`,
+                width: `${currentBubbleW}px`,
+                height: currentBubbleH ? `${currentBubbleH}px` : "auto",
                 backgroundColor: settings.bubble_bg_color,
                 borderColor: settings.bubble_border_color,
                 borderRadius: `${settings.bubble_border_radius}px`,
                 padding: `${settings.bubble_padding}px`,
+                zIndex: 20,
               }}
             >
               <span
                 style={{
                   fontFamily: settings.font_family,
-                  fontSize: `${Math.max(16, settings.font_size * 0.65)}px`,
+                  fontSize: `${settings.font_size}px`,
                   fontWeight: settings.font_weight,
                   color: settings.text_color,
+                  paintOrder: "stroke fill",
                   WebkitTextStroke:
                     settings.stroke_width > 0
-                      ? `${Math.max(1, settings.stroke_width * 0.7)}px ${settings.stroke_color}`
+                      ? `${settings.stroke_width}px ${settings.stroke_color}`
                       : "0",
-                  textShadow: previewTextShadow,
+                  textShadow: settings.enable_shadow
+                    ? `0 2px 10px ${settings.shadow_color || "rgba(0, 0, 0, 0.75)"}`
+                    : "none",
                   lineHeight: "1.45",
                   letterSpacing: "0.03em",
                 }}
@@ -396,14 +611,249 @@ export const OverlayTab: React.FC = () => {
                 {previewTypedText}
               </span>
               {settings.display_mode === "typewriter" && (
-                <span className="inline-block w-1.5 h-3.5 bg-current ml-1 animate-pulse align-middle" />
+                <span className="inline-block w-2 h-6 bg-current ml-1 animate-pulse align-middle" />
               )}
+
+              {/* Drag Handle Label */}
+              <div className="absolute -top-6 left-0 px-2 py-0.5 rounded bg-black/80 text-[11px] font-mono text-white/80 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1">
+                <Move className="w-3 h-3" />
+                <span>
+                  吹き出し ({currentBubbleX}, {currentBubbleY}) W:{currentBubbleW}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p className="text-[11px] text-[#8a8f98] flex items-center gap-1">
+          <Move className="w-3 h-3 text-[#e4f222]" />
+          <span>プレビュー画面上のアバターや吹き出しをマウスで直接ドラッグして自由な位置に配置できます。</span>
+        </p>
+      </div>
+
+      {/* 3. Position & Sizing Controls (X/Y, Width/Height, Presets) */}
+      <div className="p-4 rounded-[10px] bg-[#161718] border border-[#23252a] flex flex-col gap-4">
+        <div className="flex items-center justify-between border-b border-[#23252a] pb-2">
+          <div className="flex items-center gap-2">
+            <Sliders className="w-4 h-4 text-[#e4f222]" />
+            <h3 className="font-semibold text-white">配置とサイズ（位置調整）</h3>
+          </div>
+          {/* Quick Presets */}
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] text-[#8a8f98] mr-1">ワンクリック配置:</span>
+            <button
+              onClick={() => applyPresetLayout("bottom_left")}
+              className="px-2 py-1 text-[11px] rounded bg-[#23252a] hover:bg-[#2f3239] text-white transition-colors"
+            >
+              左下 (標準)
+            </button>
+            <button
+              onClick={() => applyPresetLayout("bottom_right")}
+              className="px-2 py-1 text-[11px] rounded bg-[#23252a] hover:bg-[#2f3239] text-white transition-colors"
+            >
+              右下
+            </button>
+            <button
+              onClick={() => applyPresetLayout("bottom_center")}
+              className="px-2 py-1 text-[11px] rounded bg-[#23252a] hover:bg-[#2f3239] text-white transition-colors"
+            >
+              中央下
+            </button>
+            <button
+              onClick={() => applyPresetLayout("top_left")}
+              className="px-2 py-1 text-[11px] rounded bg-[#23252a] hover:bg-[#2f3239] text-white transition-colors"
+            >
+              左上
+            </button>
+            <button
+              onClick={() => applyPresetLayout("top_right")}
+              className="px-2 py-1 text-[11px] rounded bg-[#23252a] hover:bg-[#2f3239] text-white transition-colors"
+            >
+              右上
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* Avatar Position & Size */}
+          <div className="p-3 rounded-[8px] bg-[#0f1011] border border-[#23252a] flex flex-col gap-3">
+            <div className="flex items-center justify-between">
+              <span className="text-white font-medium flex items-center gap-1.5">
+                <Film className="w-3.5 h-3.5 text-[#e4f222]" />
+                <span>アバター動画・画像（位置＆サイズ）</span>
+              </span>
+              <span className="text-[10px] text-[#8a8f98] font-mono">
+                {currentAvatarW}×{currentAvatarH} px
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div className="flex flex-col gap-1">
+                <span className="text-[#8a8f98] text-[10px]">X 座標 (横位置): {currentAvatarX}px</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="1920"
+                  step="5"
+                  value={currentAvatarX}
+                  onChange={(e) => handleChange("avatar_x", parseInt(e.target.value, 10))}
+                  className="w-full accent-[#e4f222]"
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <span className="text-[#8a8f98] text-[10px]">Y 座標 (縦位置): {currentAvatarY}px</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="1080"
+                  step="5"
+                  value={currentAvatarY}
+                  onChange={(e) => handleChange("avatar_y", parseInt(e.target.value, 10))}
+                  className="w-full accent-[#e4f222]"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div className="flex flex-col gap-1">
+                <span className="text-[#8a8f98] text-[10px]">横幅: {currentAvatarW}px</span>
+                <input
+                  type="range"
+                  min="60"
+                  max="600"
+                  step="10"
+                  value={currentAvatarW}
+                  onChange={(e) => {
+                    const val = parseInt(e.target.value, 10);
+                    handleChange("avatar_width", val);
+                    handleChange("avatar_size", val);
+                  }}
+                  className="w-full accent-[#e4f222]"
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <span className="text-[#8a8f98] text-[10px]">高さ: {currentAvatarH}px</span>
+                <input
+                  type="range"
+                  min="60"
+                  max="600"
+                  step="10"
+                  value={currentAvatarH}
+                  onChange={(e) => handleChange("avatar_height", parseInt(e.target.value, 10))}
+                  className="w-full accent-[#e4f222]"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <span className="text-[#8a8f98] text-[10px]">アバターの角丸: {settings.avatar_border_radius}px</span>
+              <input
+                type="range"
+                min="0"
+                max="100"
+                value={settings.avatar_border_radius}
+                onChange={(e) => handleChange("avatar_border_radius", parseInt(e.target.value, 10))}
+                className="w-full accent-[#e4f222]"
+              />
+            </div>
+          </div>
+
+          {/* Speech Bubble Position & Size */}
+          <div className="p-3 rounded-[8px] bg-[#0f1011] border border-[#23252a] flex flex-col gap-3">
+            <div className="flex items-center justify-between">
+              <span className="text-white font-medium flex items-center gap-1.5">
+                <Type className="w-3.5 h-3.5 text-[#e4f222]" />
+                <span>文字スペース・吹き出し（位置＆サイズ）</span>
+              </span>
+              <span className="text-[10px] text-[#8a8f98] font-mono">
+                {currentBubbleW}px
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div className="flex flex-col gap-1">
+                <span className="text-[#8a8f98] text-[10px]">X 座標 (横位置): {currentBubbleX}px</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="1920"
+                  step="5"
+                  value={currentBubbleX}
+                  onChange={(e) => handleChange("bubble_x", parseInt(e.target.value, 10))}
+                  className="w-full accent-[#e4f222]"
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <span className="text-[#8a8f98] text-[10px]">Y 座標 (縦位置): {currentBubbleY}px</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="1080"
+                  step="5"
+                  value={currentBubbleY}
+                  onChange={(e) => handleChange("bubble_y", parseInt(e.target.value, 10))}
+                  className="w-full accent-[#e4f222]"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div className="flex flex-col gap-1">
+                <span className="text-[#8a8f98] text-[10px]">吹き出しの横幅: {currentBubbleW}px</span>
+                <input
+                  type="range"
+                  min="200"
+                  max="1800"
+                  step="20"
+                  value={currentBubbleW}
+                  onChange={(e) => handleChange("bubble_width", parseInt(e.target.value, 10))}
+                  className="w-full accent-[#e4f222]"
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <span className="text-[#8a8f98] text-[10px]">
+                  縦幅 (高さ): {settings.bubble_height && settings.bubble_height > 0 ? `${settings.bubble_height}px` : "自動 (Auto)"}
+                </span>
+                <input
+                  type="range"
+                  min="0"
+                  max="600"
+                  step="20"
+                  value={settings.bubble_height || 0}
+                  onChange={(e) => handleChange("bubble_height", parseInt(e.target.value, 10))}
+                  className="w-full accent-[#e4f222]"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div className="flex flex-col gap-1">
+                <span className="text-[#8a8f98] text-[10px]">吹き出しの角丸: {settings.bubble_border_radius}px</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="40"
+                  value={settings.bubble_border_radius}
+                  onChange={(e) => handleChange("bubble_border_radius", parseInt(e.target.value, 10))}
+                  className="w-full accent-[#e4f222]"
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <span className="text-[#8a8f98] text-[10px]">内側余白 (パディング): {settings.bubble_padding}px</span>
+                <input
+                  type="range"
+                  min="8"
+                  max="48"
+                  value={settings.bubble_padding}
+                  onChange={(e) => handleChange("bubble_padding", parseInt(e.target.value, 10))}
+                  className="w-full accent-[#e4f222]"
+                />
+              </div>
             </div>
           </div>
         </div>
       </div>
 
-      {/* 3. Motion Media (MP4 / GIF) */}
+      {/* 4. Motion Media (MP4 / GIF) */}
       <div className="p-4 rounded-[10px] bg-[#161718] border border-[#23252a] flex flex-col gap-4">
         <div className="flex items-center gap-2 border-b border-[#23252a] pb-2">
           <Film className="w-4 h-4 text-[#e4f222]" />
@@ -440,10 +890,10 @@ export const OverlayTab: React.FC = () => {
               />
               <button
                 onClick={() => handlePickFile("idle")}
-                className="flex items-center gap-1 px-3 py-1.5 rounded bg-[#23252a] hover:bg-[#2f3239] text-white text-xs whitespace-nowrap transition-colors"
+                className="flex items-center gap-1 px-3 py-1.5 bg-[#23252a] hover:bg-[#2f3239] text-white rounded text-xs font-medium transition-colors"
               >
-                <FolderOpen className="w-3.5 h-3.5 text-[#e4f222]" />
-                <span>参照</span>
+                <FolderOpen className="w-3.5 h-3.5" />
+                <span>参照...</span>
               </button>
             </div>
           </div>
@@ -476,391 +926,246 @@ export const OverlayTab: React.FC = () => {
               />
               <button
                 onClick={() => handlePickFile("talking")}
-                className="flex items-center gap-1 px-3 py-1.5 rounded bg-[#23252a] hover:bg-[#2f3239] text-white text-xs whitespace-nowrap transition-colors"
+                className="flex items-center gap-1 px-3 py-1.5 bg-[#23252a] hover:bg-[#2f3239] text-white rounded text-xs font-medium transition-colors"
               >
-                <FolderOpen className="w-3.5 h-3.5 text-[#e4f222]" />
-                <span>参照</span>
+                <FolderOpen className="w-3.5 h-3.5" />
+                <span>参照...</span>
               </button>
             </div>
           </div>
         </div>
       </div>
 
-      {/* 4. Typography & Stroke (文字装飾) */}
+      {/* 5. Typography & Text Styling (No Crushing) */}
       <div className="p-4 rounded-[10px] bg-[#161718] border border-[#23252a] flex flex-col gap-4">
         <div className="flex items-center gap-2 border-b border-[#23252a] pb-2">
           <Type className="w-4 h-4 text-[#e4f222]" />
-          <h3 className="font-semibold text-white">フォント・文字装飾設定</h3>
+          <h3 className="font-semibold text-white">文字装飾・フォント設定（高視認性字幕）</h3>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* Font Family */}
-          <div className="flex flex-col gap-1.5">
-            <label className="text-[#8a8f98] font-medium">フォント (Font Family)</label>
-            <input
-              type="text"
-              value={settings.font_family}
-              onChange={(e) => handleChange("font_family", e.target.value)}
-              className="linear-input px-2.5 py-1.5 bg-[#0f1011] text-white text-xs"
-            />
-            <div className="flex flex-wrap gap-1 mt-1">
-              {FONT_PRESETS.map((font) => (
-                <button
-                  key={font}
-                  type="button"
-                  onClick={() => handleChange("font_family", font)}
-                  className={`px-2 py-0.5 rounded text-[10px] transition-colors ${
-                    settings.font_family === font
-                      ? "bg-[#e4f222]/20 text-[#e4f222] border border-[#e4f222]/40"
-                      : "bg-[#23252a] text-[#8a8f98] hover:text-white"
-                  }`}
-                >
-                  {font.split(",")[0]}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Font Size & Weight */}
-          <div className="grid grid-cols-2 gap-3">
+          {/* Font Family & Weight */}
+          <div className="flex flex-col gap-3">
             <div className="flex flex-col gap-1.5">
-              <div className="flex justify-between">
-                <label className="text-[#8a8f98] font-medium">サイズ (Font Size)</label>
-                <span className="text-white font-mono">{settings.font_size}px</span>
-              </div>
-              <input
-                type="range"
-                min="16"
-                max="72"
-                step="2"
-                value={settings.font_size}
-                onChange={(e) => handleChange("font_size", Number(e.target.value))}
-                className="w-full accent-[#e4f222] cursor-pointer"
-              />
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <label className="text-[#8a8f98] font-medium">太さ (Weight)</label>
+              <label className="text-white font-medium">フォント (Font Family)</label>
               <select
-                value={settings.font_weight}
-                onChange={(e) => handleChange("font_weight", e.target.value)}
-                className="linear-input px-2 py-1.5 bg-[#0f1011] text-white text-xs"
+                value={settings.font_family}
+                onChange={(e) => handleChange("font_family", e.target.value)}
+                className="linear-input px-2 py-1.5 text-xs bg-[#0f1011] text-[#d0d6e0]"
               >
-                <option value="normal">標準 (400)</option>
-                <option value="600">中太 (600)</option>
-                <option value="bold">太字 (700)</option>
-                <option value="800">極太 (800)</option>
-                <option value="900">超極太 (900)</option>
+                {FONT_PRESETS.map((f) => (
+                  <option key={f} value={f}>
+                    {f}
+                  </option>
+                ))}
               </select>
             </div>
-          </div>
 
-          {/* Text Color & Stroke Color */}
-          <div className="grid grid-cols-2 gap-3">
-            <div className="flex flex-col gap-1.5">
-              <label className="text-[#8a8f98] font-medium">文字色 (Color)</label>
-              <div className="flex items-center gap-2">
+            <div className="grid grid-cols-2 gap-2">
+              <div className="flex flex-col gap-1">
+                <span className="text-[#8a8f98] text-[10px]">文字サイズ: {settings.font_size}px</span>
                 <input
-                  type="color"
-                  value={settings.text_color.startsWith("#") ? settings.text_color : "#ffffff"}
-                  onChange={(e) => handleChange("text_color", e.target.value)}
-                  className="w-8 h-8 rounded border-0 cursor-pointer bg-transparent"
-                />
-                <input
-                  type="text"
-                  value={settings.text_color}
-                  onChange={(e) => handleChange("text_color", e.target.value)}
-                  className="flex-1 linear-input px-2 py-1 bg-[#0f1011] text-white font-mono text-xs"
+                  type="range"
+                  min="16"
+                  max="72"
+                  value={settings.font_size}
+                  onChange={(e) => handleChange("font_size", parseInt(e.target.value, 10))}
+                  className="w-full accent-[#e4f222]"
                 />
               </div>
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <label className="text-[#8a8f98] font-medium">縁取り色 (Stroke)</label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="color"
-                  value={settings.stroke_color.startsWith("#") ? settings.stroke_color : "#000000"}
-                  onChange={(e) => handleChange("stroke_color", e.target.value)}
-                  className="w-8 h-8 rounded border-0 cursor-pointer bg-transparent"
-                />
-                <input
-                  type="text"
-                  value={settings.stroke_color}
-                  onChange={(e) => handleChange("stroke_color", e.target.value)}
-                  className="flex-1 linear-input px-2 py-1 bg-[#0f1011] text-white font-mono text-xs"
-                />
+              <div className="flex flex-col gap-1">
+                <span className="text-[#8a8f98] text-[10px]">文字の太さ (Weight)</span>
+                <select
+                  value={settings.font_weight}
+                  onChange={(e) => handleChange("font_weight", e.target.value)}
+                  className="linear-input px-2 py-1 text-xs bg-[#0f1011] text-[#d0d6e0]"
+                >
+                  <option value="normal">Normal (400)</option>
+                  <option value="bold">Bold (700)</option>
+                  <option value="800">Extra Bold (800)</option>
+                  <option value="900">Black (900)</option>
+                </select>
               </div>
             </div>
           </div>
 
-          {/* Stroke Width & Shadow */}
-          <div className="grid grid-cols-2 gap-3">
-            <div className="flex flex-col gap-1.5">
-              <div className="flex justify-between">
-                <label className="text-[#8a8f98] font-medium">縁取り幅 (Width)</label>
-                <span className="text-white font-mono">{settings.stroke_width}px</span>
+          {/* Color & Stroke & Shadow */}
+          <div className="flex flex-col gap-3">
+            <div className="grid grid-cols-2 gap-2">
+              <div className="flex flex-col gap-1.5">
+                <label className="text-white font-medium">文字色</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={settings.text_color}
+                    onChange={(e) => handleChange("text_color", e.target.value)}
+                    className="w-7 h-7 rounded border border-[#23252a] bg-transparent cursor-pointer"
+                  />
+                  <input
+                    type="text"
+                    value={settings.text_color}
+                    onChange={(e) => handleChange("text_color", e.target.value)}
+                    className="flex-1 linear-input px-2 py-1 text-xs font-mono bg-[#0f1011]"
+                  />
+                </div>
               </div>
-              <input
-                type="range"
-                min="0"
-                max="12"
-                step="1"
-                value={settings.stroke_width}
-                onChange={(e) => handleChange("stroke_width", Number(e.target.value))}
-                className="w-full accent-[#e4f222] cursor-pointer"
-              />
+
+              <div className="flex flex-col gap-1.5">
+                <label className="text-white font-medium">縁取り色 (Stroke)</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={settings.stroke_color}
+                    onChange={(e) => handleChange("stroke_color", e.target.value)}
+                    className="w-7 h-7 rounded border border-[#23252a] bg-transparent cursor-pointer"
+                  />
+                  <input
+                    type="text"
+                    value={settings.stroke_color}
+                    onChange={(e) => handleChange("stroke_color", e.target.value)}
+                    className="flex-1 linear-input px-2 py-1 text-xs font-mono bg-[#0f1011]"
+                  />
+                </div>
+              </div>
             </div>
 
-            <div className="flex items-center justify-between p-2 rounded bg-[#0f1011] border border-[#23252a] mt-auto">
-              <div className="flex flex-col">
-                <span className="text-white font-medium">影効果 (Shadow)</span>
-                <span className="text-[10px] text-[#8a8f98]">暗い背景での視認性向上</span>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="flex flex-col gap-1">
+                <span className="text-[#8a8f98] text-[10px]">縁取りの太さ: {settings.stroke_width}px</span>
+                <input
+                  type="range"
+                  min="0"
+                  max="8"
+                  value={settings.stroke_width}
+                  onChange={(e) => handleChange("stroke_width", parseInt(e.target.value, 10))}
+                  className="w-full accent-[#e4f222]"
+                />
               </div>
-              <input
-                type="checkbox"
-                checked={settings.enable_shadow}
-                onChange={(e) => handleChange("enable_shadow", e.target.checked)}
-                className="w-4 h-4 rounded accent-[#e4f222] cursor-pointer"
-              />
+
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-[#8a8f98] text-[10px]">ドロップシャドウ</span>
+                  <label className="flex items-center gap-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={settings.enable_shadow}
+                      onChange={(e) => handleChange("enable_shadow", e.target.checked)}
+                      className="w-3.5 h-3.5 rounded accent-[#e4f222]"
+                    />
+                    <span className="text-[10px]">有効</span>
+                  </label>
+                </div>
+                <input
+                  type="text"
+                  placeholder="rgba(0,0,0,0.75)"
+                  value={settings.shadow_color}
+                  onChange={(e) => handleChange("shadow_color", e.target.value)}
+                  className="linear-input px-2 py-1 text-xs font-mono bg-[#0f1011]"
+                />
+              </div>
             </div>
           </div>
         </div>
       </div>
 
-      {/* 5. Speech Bubble & Layout (吹き出し・配置) */}
+      {/* 6. Speech Bubble Appearance & Animation Mode */}
       <div className="p-4 rounded-[10px] bg-[#161718] border border-[#23252a] flex flex-col gap-4">
         <div className="flex items-center gap-2 border-b border-[#23252a] pb-2">
-          <Layout className="w-4 h-4 text-[#e4f222]" />
-          <h3 className="font-semibold text-white">吹き出しスタイル・レイアウト設定</h3>
+          <Clock className="w-4 h-4 text-[#e4f222]" />
+          <h3 className="font-semibold text-white">吹き出しカラー＆アニメーション</h3>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* Layout Selection */}
-          <div className="flex flex-col gap-1.5">
-            <label className="text-[#8a8f98] font-medium">配置レイアウト (Layout)</label>
-            <div className="grid grid-cols-2 gap-2">
-              {[
-                { id: "avatar_left", label: "アバター左 ➔ テキスト" },
-                { id: "avatar_right", label: "テキスト ➔ アバター右" },
-                { id: "avatar_top", label: "アバター上 ➔ テキスト下" },
-                { id: "text_only", label: "テキストのみ (アバター非表示)" },
-              ].map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => handleChange("layout", opt.id as any)}
-                  className={`p-2 rounded-[6px] text-left text-xs transition-all ${
-                    settings.layout === opt.id
-                      ? "bg-[#e4f222]/15 text-[#e4f222] border border-[#e4f222]/50 font-medium"
-                      : "bg-[#0f1011] text-[#8a8f98] border border-[#23252a] hover:text-white"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Avatar Size */}
-          <div className="flex flex-col gap-3">
-            <div className="flex flex-col gap-1.5">
-              <div className="flex justify-between">
-                <label className="text-[#8a8f98] font-medium">アバター表示サイズ</label>
-                <span className="text-white font-mono">{settings.avatar_size}px</span>
-              </div>
-              <input
-                type="range"
-                min="100"
-                max="320"
-                step="10"
-                value={settings.avatar_size}
-                onChange={(e) => handleChange("avatar_size", Number(e.target.value))}
-                className="w-full accent-[#e4f222] cursor-pointer"
-              />
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <div className="flex justify-between">
-                <label className="text-[#8a8f98] font-medium">アバターの角丸</label>
-                <span className="text-white font-mono">{settings.avatar_border_radius}px</span>
-              </div>
-              <input
-                type="range"
-                min="0"
-                max="60"
-                step="2"
-                value={settings.avatar_border_radius}
-                onChange={(e) => handleChange("avatar_border_radius", Number(e.target.value))}
-                className="w-full accent-[#e4f222] cursor-pointer"
-              />
-            </div>
-          </div>
-
-          {/* Bubble Background Color */}
-          <div className="flex flex-col gap-1.5">
-            <label className="text-[#8a8f98] font-medium">吹き出し背景色 (CSS RGBA / Hex)</label>
+          {/* Bubble Background Colors */}
+          <div className="flex flex-col gap-2">
+            <label className="text-white font-medium">吹き出し背景色 (透過設定可能)</label>
             <input
               type="text"
               value={settings.bubble_bg_color}
               onChange={(e) => handleChange("bubble_bg_color", e.target.value)}
-              className="linear-input px-2.5 py-1.5 bg-[#0f1011] text-white font-mono text-xs"
+              className="linear-input px-2 py-1.5 text-xs font-mono bg-[#0f1011]"
             />
-            <div className="flex flex-wrap gap-1 mt-1">
-              {[
-                { label: "半透明ダーク", val: "rgba(15, 17, 23, 0.85)" },
-                { label: "完全透過", val: "transparent" },
-                { label: "漆黒", val: "rgba(0, 0, 0, 0.92)" },
-                { label: "半透明ライト", val: "rgba(255, 255, 255, 0.2)" },
-              ].map((p) => (
-                <button
-                  key={p.label}
-                  type="button"
-                  onClick={() => handleChange("bubble_bg_color", p.val)}
-                  className="px-2 py-0.5 rounded text-[10px] bg-[#23252a] text-[#8a8f98] hover:text-white"
-                >
-                  {p.label}
-                </button>
-              ))}
+            <div className="flex gap-1.5 mt-1">
+              <button
+                onClick={() => handleChange("bubble_bg_color", "rgba(15, 17, 23, 0.85)")}
+                className="px-2 py-0.5 rounded bg-[#23252a] text-[10px] hover:text-white"
+              >
+                ダーク (85%)
+              </button>
+              <button
+                onClick={() => handleChange("bubble_bg_color", "rgba(0, 0, 0, 0.5)")}
+                className="px-2 py-0.5 rounded bg-[#23252a] text-[10px] hover:text-white"
+              >
+                半透明 (50%)
+              </button>
+              <button
+                onClick={() => handleChange("bubble_bg_color", "transparent")}
+                className="px-2 py-0.5 rounded bg-[#23252a] text-[10px] hover:text-white"
+              >
+                完全透過 (なし)
+              </button>
             </div>
           </div>
 
-          {/* Corner Radius & Padding */}
-          <div className="grid grid-cols-2 gap-3">
-            <div className="flex flex-col gap-1.5">
-              <div className="flex justify-between">
-                <label className="text-[#8a8f98] font-medium">吹き出し角丸</label>
-                <span className="text-white font-mono">{settings.bubble_border_radius}px</span>
-              </div>
-              <input
-                type="range"
-                min="0"
-                max="36"
-                step="2"
-                value={settings.bubble_border_radius}
-                onChange={(e) => handleChange("bubble_border_radius", Number(e.target.value))}
-                className="w-full accent-[#e4f222] cursor-pointer"
-              />
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <div className="flex justify-between">
-                <label className="text-[#8a8f98] font-medium">内側余白 (Padding)</label>
-                <span className="text-white font-mono">{settings.bubble_padding}px</span>
-              </div>
-              <input
-                type="range"
-                min="8"
-                max="36"
-                step="2"
-                value={settings.bubble_padding}
-                onChange={(e) => handleChange("bubble_padding", Number(e.target.value))}
-                className="w-full accent-[#e4f222] cursor-pointer"
-              />
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* 6. Animation & Timing (文字送り・消去ディレイ) */}
-      <div className="p-4 rounded-[10px] bg-[#161718] border border-[#23252a] flex flex-col gap-4">
-        <div className="flex items-center gap-2 border-b border-[#23252a] pb-2">
-          <Clock className="w-4 h-4 text-[#e4f222]" />
-          <h3 className="font-semibold text-white">アニメーション・消去タイミング設定</h3>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* Display Mode */}
-          <div className="flex flex-col gap-1.5">
-            <label className="text-[#8a8f98] font-medium">表示アニメーション</label>
+          {/* Animation & Timing */}
+          <div className="flex flex-col gap-3">
             <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => handleChange("display_mode", "typewriter")}
-                className={`p-2 rounded-[6px] text-left text-xs transition-all ${
-                  settings.display_mode === "typewriter"
-                    ? "bg-[#e4f222]/15 text-[#e4f222] border border-[#e4f222]/50 font-medium"
-                    : "bg-[#0f1011] text-[#8a8f98] border border-[#23252a] hover:text-white"
-                }`}
-              >
-                タイプライター送り (文字送り)
-              </button>
-              <button
-                type="button"
-                onClick={() => handleChange("display_mode", "instant")}
-                className={`p-2 rounded-[6px] text-left text-xs transition-all ${
-                  settings.display_mode === "instant"
-                    ? "bg-[#e4f222]/15 text-[#e4f222] border border-[#e4f222]/50 font-medium"
-                    : "bg-[#0f1011] text-[#8a8f98] border border-[#23252a] hover:text-white"
-                }`}
-              >
-                一括表示 (即座に表示)
-              </button>
+              <div className="flex flex-col gap-1">
+                <span className="text-[#8a8f98] text-[10px]">文字送りモード</span>
+                <select
+                  value={settings.display_mode}
+                  onChange={(e) =>
+                    handleChange("display_mode", e.target.value as "typewriter" | "instant")
+                  }
+                  className="linear-input px-2 py-1 text-xs bg-[#0f1011] text-[#d0d6e0]"
+                >
+                  <option value="typewriter">タイプライター風</option>
+                  <option value="instant">一括表示</option>
+                </select>
+              </div>
+              <div className="flex flex-col gap-1">
+                <span className="text-[#8a8f98] text-[10px]">
+                  送り速度: {settings.typewriter_speed}ms/文字
+                </span>
+                <input
+                  type="range"
+                  min="15"
+                  max="120"
+                  step="5"
+                  value={settings.typewriter_speed}
+                  onChange={(e) => handleChange("typewriter_speed", parseInt(e.target.value, 10))}
+                  className="w-full accent-[#e4f222]"
+                />
+              </div>
             </div>
-          </div>
 
-          {/* Typewriter Speed */}
-          <div className="flex flex-col gap-1.5">
-            <div className="flex justify-between">
-              <label className="text-[#8a8f98] font-medium">文字送り速度 (Typewriter Speed)</label>
-              <span className="text-white font-mono">{settings.typewriter_speed}ms / 文字</span>
-            </div>
-            <input
-              type="range"
-              min="15"
-              max="90"
-              step="5"
-              value={settings.typewriter_speed}
-              onChange={(e) => handleChange("typewriter_speed", Number(e.target.value))}
-              disabled={settings.display_mode === "instant"}
-              className={`w-full accent-[#e4f222] cursor-pointer ${
-                settings.display_mode === "instant" ? "opacity-30 cursor-not-allowed" : ""
-              }`}
-            />
-          </div>
-
-          {/* Disappear Delay */}
-          <div className="flex flex-col gap-1.5 md:col-span-2">
-            <div className="flex justify-between">
-              <label className="text-[#8a8f98] font-medium">
-                発話終了後の非表示ディレイ (Hide Delay)
-              </label>
-              <span className="text-white font-mono">
-                {settings.hide_delay_seconds < 0
-                  ? "常時表示 (次の発話まで消さない)"
-                  : `${settings.hide_delay_seconds} 秒後に自動消去`}
+            <div className="flex flex-col gap-1">
+              <span className="text-[#8a8f98] text-[10px]">
+                発話終了後の非表示タイマー:{" "}
+                {settings.hide_delay_seconds < 0 ? "常時表示" : `${settings.hide_delay_seconds}秒後`}
               </span>
+              <input
+                type="range"
+                min="-1"
+                max="20"
+                value={settings.hide_delay_seconds}
+                onChange={(e) => handleChange("hide_delay_seconds", parseInt(e.target.value, 10))}
+                className="w-full accent-[#e4f222]"
+              />
             </div>
-            <input
-              type="range"
-              min="-1"
-              max="15"
-              step="1"
-              value={settings.hide_delay_seconds}
-              onChange={(e) => handleChange("hide_delay_seconds", Number(e.target.value))}
-              className="w-full accent-[#e4f222] cursor-pointer"
-            />
-            <span className="text-[10px] text-[#8a8f98]">
-              ※ -1 に設定すると、次の発話があるまで字幕が消えずに残り続けます。
-            </span>
           </div>
         </div>
       </div>
 
-      {/* 7. Bottom Reset Controls */}
-      <div className="flex items-center justify-between pt-2">
+      {/* 7. Reset to Defaults */}
+      <div className="flex justify-end">
         <button
-          type="button"
           onClick={handleResetDefaults}
-          className="px-3 py-1.5 rounded text-xs text-[#8a8f98] hover:text-white hover:bg-[#23252a] transition-colors"
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#23252a] text-[#8a8f98] hover:text-white hover:bg-[#2f3239] transition-colors"
         >
-          デフォルト設定に復元
+          <RotateCcw className="w-3.5 h-3.5" />
+          <span>デフォルト設定にリセット</span>
         </button>
-
-        <span className="text-[11px] text-[#27a644] flex items-center gap-1 font-medium">
-          <Check className="w-3.5 h-3.5" />
-          <span>設定はリアルタイムに自動保存＆OBSへ即時反映されます</span>
-        </span>
       </div>
     </div>
   );
