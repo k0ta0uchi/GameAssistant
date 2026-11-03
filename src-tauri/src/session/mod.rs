@@ -113,6 +113,7 @@ pub struct SessionManager {
     /// blog fallback uses this to recover only raw rows from the session being
     /// closed, even when the in-memory ring has been cleared or remounted.
     session_started_at: Arc<Mutex<Option<chrono::DateTime<chrono::Utc>>>>,
+    overlay_server: Arc<Mutex<Option<Arc<crate::overlay_server::OverlayServer>>>>,
 }
 
 impl SessionManager {
@@ -145,6 +146,23 @@ impl SessionManager {
             session_start_request_id: Arc::new(Mutex::new(None)),
             first_asr_finalized_logged: Arc::new(AtomicBool::new(false)),
             session_started_at: Arc::new(Mutex::new(None)),
+            overlay_server: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn set_overlay_server(&self, overlay: Arc<crate::overlay_server::OverlayServer>) {
+        *self.overlay_server.lock() = Some(overlay);
+    }
+
+    pub(crate) fn broadcast_overlay_speech_start(&self, text: &str) {
+        if let Some(overlay) = self.overlay_server.lock().as_ref() {
+            overlay.broadcast_speech_start(text.to_string());
+        }
+    }
+
+    pub(crate) fn broadcast_overlay_speech_end(&self) {
+        if let Some(overlay) = self.overlay_server.lock().as_ref() {
+            overlay.broadcast_speech_end();
         }
     }
 

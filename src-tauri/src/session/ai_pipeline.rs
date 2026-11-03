@@ -689,7 +689,9 @@ impl SessionManager {
                 );
             }
         }
+        self.broadcast_overlay_speech_start(&clean_ai_res);
         let tts_result = self.tts_mgr.speak(&clean_ai_res, tts_settings).await;
+        self.broadcast_overlay_speech_end();
         if self.context_allows_ui(context) {
             if let Some(handle) = app_handle {
                 let _ = handle.emit(

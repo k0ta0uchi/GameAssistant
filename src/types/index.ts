@@ -729,3 +729,35 @@ export interface RuntimeInitializationStatus {
   memory_v2_ready: boolean;
   error?: string | null;
 }
+
+export interface OverlaySettings {
+  enabled: boolean;
+  port: number;
+  font_family: string;
+  font_size: number;
+  font_weight: string;
+  text_color: string;
+  stroke_color: string;
+  stroke_width: number;
+  enable_shadow: boolean;
+  shadow_color: string;
+  bubble_bg_color: string;
+  bubble_border_color: string;
+  bubble_border_radius: number;
+  bubble_padding: number;
+  display_mode: "typewriter" | "instant";
+  typewriter_speed: number;
+  hide_delay_seconds: number;
+  layout: "avatar_left" | "avatar_right" | "avatar_top" | "text_only";
+  avatar_size: number;
+  avatar_border_radius: number;
+  idle_media_path: string;
+  talking_media_path: string;
+}
+
+export interface OverlayStatusResponse {
+  settings: OverlaySettings;
+  url: string;
+  port: number;
+  enabled: boolean;
+}

@@ -402,6 +402,7 @@ impl SessionManager {
                 let _ = handle.emit("tts_status", serde_json::json!({ "is_playing": true }));
             }
         }
+        self.broadcast_overlay_speech_start(&clean_ai_res);
         match self.tts_mgr.speak(&clean_ai_res, tts_settings).await {
             Ok(()) => self.log_mgr.info(
                 "TTS",
@@ -442,6 +443,7 @@ impl SessionManager {
         {
             if let Some(handle) = app_handle {
                 let _ = handle.emit("tts_status", serde_json::json!({ "is_playing": false }));
+                self.broadcast_overlay_speech_end();
             }
         }
         if context

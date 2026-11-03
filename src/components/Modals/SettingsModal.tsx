@@ -23,6 +23,7 @@ import {
   XCircle,
   Info,
   Play,
+  Tv,
 } from "lucide-react";
 import {
   type SkillsResponse,
@@ -42,6 +43,7 @@ import {
 } from "../../types";
 import { normalizeLocalSummaryStatus } from "../../hooks/useAppState";
 import { PromptsTab } from "./PromptsTab";
+import { OverlayTab } from "./OverlayTab";
 
 /** Presentation per backend summary state (spec §4: 稼働状態の表示). */
 const LOCAL_SUMMARY_STATUS_VIEW: Record<
@@ -97,7 +99,8 @@ interface SettingsModalProps {
     | "prompts"
     | "twitch"
     | "preferences"
-    | "blog_skills";
+    | "blog_skills"
+    | "overlay";
   onRefreshModelsStatus?: () => void;
 }
 
@@ -149,7 +152,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
   const [activeTab, setActiveTab] = useState<
-    "engines" | "models" | "prompts" | "twitch" | "preferences" | "blog_skills"
+    "engines" | "models" | "prompts" | "twitch" | "preferences" | "blog_skills" | "overlay"
   >(initialTab);
   const [skillsData, setSkillsData] = useState<SkillsResponse | null>(null);
   const [editingSkillId, setEditingSkillId] = useState<string | null>(null);
@@ -582,6 +585,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             { id: "twitch", label: "Twitch", icon: Radio },
             { id: "preferences", label: "Preferences", icon: Sliders },
             { id: "blog_skills", label: "Blog & Skills", icon: BookOpen },
+            { id: "overlay", label: "OBS Overlay", icon: Tv },
           ].map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
@@ -1639,6 +1643,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             </div>
           )}
+          {/* OBS Overlay タブ */}
+          {activeTab === "overlay" && <OverlayTab />}
         </div>
 
         {/* フッター */}

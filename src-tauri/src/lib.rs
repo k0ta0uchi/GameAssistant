@@ -18,6 +18,7 @@ pub mod tts;
 pub mod twitch;
 pub mod web_search;
 pub mod window_capture;
+pub mod overlay_server;
 
 pub mod memory_v2;
 pub mod model_manager;
@@ -54,6 +55,7 @@ pub struct AppState {
     model_mgr: Arc<ModelManager>,
     migration_progress: lance_memory::MigrationProgressHandle,
     runtime_initialization: RuntimeInitializationState,
+    pub(crate) overlay_server: Arc<overlay_server::OverlayServer>,
 }
 
 /// A live, in-process snapshot of the expensive engine work performed after
@@ -426,12 +428,16 @@ async fn tts_speak(
     settings: Option<TtsSettings>,
 ) -> Result<(), String> {
     let tts_cfg = settings.unwrap_or_default();
-    state.tts_mgr.speak(&text, &tts_cfg).await
+    state.overlay_server.broadcast_speech_start(text.clone());
+    let res = state.tts_mgr.speak(&text, &tts_cfg).await;
+    state.overlay_server.broadcast_speech_end();
+    res
 }
 
 #[tauri::command]
 fn tts_stop(state: State<AppState>) {
     state.tts_mgr.stop_playback();
+    state.overlay_server.broadcast_speech_end();
 }
 
 #[tauri::command]
@@ -1382,6 +1388,50 @@ async fn test_local_summary(
     state.session_mgr.local_summary().test_summary(&text).await
 }
 
+// --- OBS Overlay コマンド ---
+#[tauri::command]
+fn get_overlay_status(state: State<AppState>) -> serde_json::Value {
+    let settings = state.overlay_server.get_settings();
+    let port = settings.port;
+    serde_json::json!({
+        "settings": settings,
+        "url": format!("http://127.0.0.1:{}/overlay", port),
+        "port": port,
+        "enabled": settings.enabled,
+    })
+}
+
+#[tauri::command]
+fn update_overlay_settings(
+    state: State<AppState>,
+    settings: overlay_server::OverlaySettings,
+) -> Result<serde_json::Value, String> {
+    state.overlay_server.update_settings(settings)?;
+    Ok(get_overlay_status(state))
+}
+
+#[tauri::command]
+async fn test_overlay_speech(
+    state: State<'_, AppState>,
+    text: Option<String>,
+) -> Result<(), String> {
+    let overlay = state.overlay_server.clone();
+    let sample = text.unwrap_or_else(|| "こんにちは！GameAssistantのOBSオーバーレイのテスト表示です。".to_string());
+    tauri::async_runtime::spawn(async move {
+        overlay.broadcast_speech_start(sample);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        overlay.broadcast_speech_end();
+    });
+    Ok(())
+}
+
+#[tauri::command]
+async fn select_overlay_media_file() -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(overlay_server::pick_media_file)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 // -------------------------------------------------------------
 // アプリケーションエントリポイント
 // -------------------------------------------------------------
@@ -1489,6 +1539,9 @@ pub fn run() {
     let model_mgr = Arc::new(ModelManager::new());
     let migration_progress = Arc::new(lance_memory::MemoryMigrationProgress::default());
     let setup_migration_progress = migration_progress.clone();
+    let overlay_server = Arc::new(overlay_server::OverlayServer::new(root_dir.clone()));
+    overlay_server.clone().start();
+    session_mgr.set_overlay_server(overlay_server.clone());
 
     let app_state = AppState {
         root_dir: root_dir.clone(),
@@ -1502,6 +1555,7 @@ pub fn run() {
         model_mgr: model_mgr.clone(),
         migration_progress,
         runtime_initialization: RuntimeInitializationState::new(),
+        overlay_server: overlay_server.clone(),
     };
 
     tauri::Builder::default()
@@ -1587,6 +1641,10 @@ pub fn run() {
             unload_local_summary_model,
             get_local_summary_status,
             test_local_summary,
+            get_overlay_status,
+            update_overlay_settings,
+            test_overlay_speech,
+            select_overlay_media_file,
         ])
         .setup(move |app| {
             let app_handle = app.handle().clone();
