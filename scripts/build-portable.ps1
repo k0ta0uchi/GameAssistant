@@ -136,6 +136,15 @@ try {
 Write-Host "[5/6] Packaging portable executable..." -ForegroundColor Cyan
 
 $sourceExe = Join-Path $repoRoot "src-tauri\target\release\gameassistant.exe"
+if (-not (Test-Path -LiteralPath $sourceExe) -and $env:CARGO_TARGET_DIR) {
+    $altSource = Join-Path $env:CARGO_TARGET_DIR "release\gameassistant.exe"
+    if (Test-Path -LiteralPath $altSource) {
+        $sourceExe = $altSource
+    }
+}
+if (-not (Test-Path -LiteralPath $sourceExe) -and (Test-Path -LiteralPath "J:\.cache\rust-target\release\gameassistant.exe")) {
+    $sourceExe = "J:\.cache\rust-target\release\gameassistant.exe"
+}
 if (-not (Test-Path -LiteralPath $sourceExe)) {
     throw "Expected release executable was not produced at: $sourceExe"
 }
