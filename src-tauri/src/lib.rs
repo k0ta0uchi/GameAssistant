@@ -18,6 +18,7 @@ pub mod tts;
 pub mod twitch;
 pub mod web_search;
 pub mod window_capture;
+pub mod window_state;
 pub mod overlay_server;
 
 pub mod memory_v2;
@@ -56,6 +57,7 @@ pub struct AppState {
     migration_progress: lance_memory::MigrationProgressHandle,
     runtime_initialization: RuntimeInitializationState,
     pub(crate) overlay_server: Arc<overlay_server::OverlayServer>,
+    pub(crate) window_state_mgr: Arc<window_state::WindowStateManager>,
 }
 
 /// A live, in-process snapshot of the expensive engine work performed after
@@ -1542,6 +1544,9 @@ pub fn run() {
     let overlay_server = Arc::new(overlay_server::OverlayServer::new(root_dir.clone()));
     overlay_server.clone().start();
     session_mgr.set_overlay_server(overlay_server.clone());
+    let window_state_mgr = Arc::new(window_state::WindowStateManager::new(root_dir.clone()));
+    let setup_window_state = window_state_mgr.clone();
+    let event_window_state = window_state_mgr.clone();
 
     let app_state = AppState {
         root_dir: root_dir.clone(),
@@ -1556,11 +1561,26 @@ pub fn run() {
         migration_progress,
         runtime_initialization: RuntimeInitializationState::new(),
         overlay_server: overlay_server.clone(),
+        window_state_mgr: window_state_mgr.clone(),
     };
 
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_process::init())
+        .on_window_event(move |window, event| {
+            if window.label() == "main" {
+                match event {
+                    tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+                        event_window_state.update_from_window(window);
+                    }
+                    tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+                        event_window_state.update_from_window(window);
+                        event_window_state.save_to_disk();
+                    }
+                    _ => {}
+                }
+            }
+        })
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
             get_system_resources,
@@ -1754,6 +1774,11 @@ pub fn run() {
             }
 
             // 2. バックグラウンドでシステムリソースを 1 秒ごとにフロントエンドに emit
+            // ウィンドウ位置・サイズの復元
+            if let Some(window) = app.get_webview_window("main") {
+                setup_window_state.restore_state(&window);
+            }
+
             let app_handle_res = app.handle().clone();
             std::thread::spawn(move || {
                 let resource_mgr = ResourceManager::new();
@@ -1771,6 +1796,8 @@ pub fn run() {
         .run(move |app_handle, event| {
             if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {
                 if let Some(state) = app_handle.try_state::<AppState>() {
+                    if let Some(w) = app_handle.get_webview_window("main") { state.window_state_mgr.update_from_window(&w); }
+                    state.window_state_mgr.save_to_disk();
                     state.session_mgr.shutdown();
                     tauri::async_runtime::block_on(state.session_mgr.unload_local_summary_model());
                 }
