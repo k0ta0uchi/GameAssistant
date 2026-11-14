@@ -122,6 +122,36 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [switching, setSwitching] = useState(false);
   const [switchMessage, setSwitchMessage] = useState("");
   const [workerStatus, setWorkerStatus] = useState<{device: string; ready: boolean} | null>(null);
+  const [voicevoxSpeakers, setVoicevoxSpeakers] = useState<
+    Array<{ id: number; name: string; style_name: string; label: string }>
+  >([]);
+  const [isLoadingSpeakers, setIsLoadingSpeakers] = useState(false);
+  const [speakerLoadError, setSpeakerLoadError] = useState<string | null>(null);
+  const fetchVoicevoxSpeakers = useCallback(async () => {
+    setIsLoadingSpeakers(true);
+    setSpeakerLoadError(null);
+    try {
+      const speakers = await invoke<
+        Array<{ id: number; name: string; style_name: string; label: string }>
+      >("get_voicevox_speakers", {
+        voicevoxUrl:
+          typeof settings.voicevox_url === "string" && settings.voicevox_url.trim()
+            ? settings.voicevox_url.trim()
+            : null,
+      });
+      setVoicevoxSpeakers(Array.isArray(speakers) ? speakers : []);
+    } catch (error) {
+      setSpeakerLoadError(String(error));
+    } finally {
+      setIsLoadingSpeakers(false);
+    }
+  }, [settings.voicevox_url]);
+  useEffect(() => {
+    if (!isOpen) return;
+    if ((settings.tts_engine || "voicevox") === "voicevox") {
+      void fetchVoicevoxSpeakers();
+    }
+  }, [isOpen, settings.tts_engine, fetchVoicevoxSpeakers]);
   const refreshWhisperStatus = async () => {
     try { setWorkerStatus(await invoke("get_whisper_status")); }
     catch { setWorkerStatus(null); }
@@ -643,6 +673,59 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </option>
                 </select>
               </div>
+              {String(settings.tts_engine || "voicevox") === "voicevox" && (
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[#8a8f98] font-medium">
+                      VOICEVOX 話者 (Speaker)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => void fetchVoicevoxSpeakers()}
+                      disabled={isLoadingSpeakers}
+                      className="flex items-center gap-1 text-[11px] text-[#8a8f98] hover:text-[#f7f8f8] disabled:opacity-50 transition-colors"
+                      title="VOICEVOXから話者一覧を再読み込み"
+                    >
+                      <RefreshCw
+                        className={`w-3 h-3 ${isLoadingSpeakers ? "animate-spin" : ""}`}
+                      />
+                      <span>再読み込み</span>
+                    </button>
+                  </div>
+                  <select
+                    value={Number(settings.speaker_id ?? 46)}
+                    onChange={(e) =>
+                      onUpdateSetting("speaker_id", Number(e.target.value))
+                    }
+                    className="linear-input py-1.5 px-2 bg-[#0f1011] text-[#d0d6e0]"
+                  >
+                    {!voicevoxSpeakers.some(
+                      (s) => s.id === Number(settings.speaker_id ?? 46),
+                    ) && (
+                      <option
+                        value={Number(settings.speaker_id ?? 46)}
+                        className="bg-[#161718] text-[#d0d6e0]"
+                      >
+                        {`Speaker ID: ${Number(settings.speaker_id ?? 46)}`}
+                      </option>
+                    )}
+                    {voicevoxSpeakers.map((speaker) => (
+                      <option
+                        key={speaker.id}
+                        value={speaker.id}
+                        className="bg-[#161718] text-[#d0d6e0]"
+                      >
+                        {speaker.label}
+                      </option>
+                    ))}
+                  </select>
+                  {speakerLoadError && (
+                    <span className="text-[11px] text-amber-400">
+                      VOICEVOX話者一覧の取得に失敗しました（VOICEVOXが起動しているか確認してください）
+                    </span>
+                  )}
+                </div>
+              )}
 
               {/* ASR Engine */}
               <div className="flex flex-col gap-1.5">

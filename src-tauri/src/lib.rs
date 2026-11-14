@@ -451,6 +451,13 @@ async fn tts_play_nod(state: State<'_, AppState>) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+async fn get_voicevox_speakers(
+    voicevox_url: Option<String>,
+) -> Result<Vec<tts::VoicevoxSpeakerOption>, String> {
+    tts::fetch_voicevox_speakers(voicevox_url).await
+}
+
 // --- Twitch IRC 連携 ---
 #[tauri::command]
 async fn twitch_connect(
@@ -1598,6 +1605,7 @@ pub fn run() {
             list_audio_devices,
             start_audio_preview,
             stop_audio_preview,
+            get_voicevox_speakers,
             list_lance_memories,
             get_lance_migration_status,
             delete_lance_memory,

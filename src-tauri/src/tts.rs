@@ -420,6 +420,71 @@ pub async fn validate_nod_assets(root_dir: &Path) -> Result<(), NodPlaybackError
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoicevoxSpeakerOption {
+    pub id: i32,
+    pub name: String,
+    pub style_name: String,
+    pub label: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct VoicevoxApiStyle {
+    id: i32,
+    name: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct VoicevoxApiSpeaker {
+    name: String,
+    styles: Vec<VoicevoxApiStyle>,
+}
+
+pub async fn fetch_voicevox_speakers(
+    voicevox_url: Option<String>,
+) -> Result<Vec<VoicevoxSpeakerOption>, String> {
+    let base_url = voicevox_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("http://127.0.0.1:50021")
+        .trim_end_matches('/');
+
+    let url = format!("{}/speakers", base_url);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+
+    let res = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("VOICEVOX に接続できませんでした ({}): {}", url, e))?;
+
+    if !res.status().is_success() {
+        return Err(format!("VOICEVOX /speakers returned status: {}", res.status()));
+    }
+
+    let speakers: Vec<VoicevoxApiSpeaker> = res
+        .json()
+        .await
+        .map_err(|e| format!("VOICEVOX の話者データ解析に失敗しました: {}", e))?;
+
+    let mut options = Vec::new();
+    for sp in speakers {
+        for style in sp.styles {
+            options.push(VoicevoxSpeakerOption {
+                id: style.id,
+                name: sp.name.clone(),
+                style_name: style.name.clone(),
+                label: format!("{} ({})", sp.name, style.name),
+            });
+        }
+    }
+    Ok(options)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
