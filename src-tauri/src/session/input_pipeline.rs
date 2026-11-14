@@ -422,6 +422,20 @@ impl SessionManager {
         }
     }
 
+    pub(crate) fn discord_speaker_name(&self) -> String {
+        let st = crate::settings::load_settings_file(&self.root_dir);
+        let name = st
+            .get("discord_user_name")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .unwrap_or("");
+        if name.is_empty() {
+            "Discord".to_string()
+        } else {
+            name.to_string()
+        }
+    }
+
     pub(crate) fn handle_partial_asr_result(
         &self,
         context: &SessionContext,
@@ -443,7 +457,7 @@ impl SessionManager {
                 .store(collecting, Ordering::SeqCst);
         }
         let display_text = if stream == "discord" {
-            format!("[Discord] {}", text)
+            format!("[{}] {}", self.discord_speaker_name(), text)
         } else {
             text.to_string()
         };
@@ -493,8 +507,8 @@ impl SessionManager {
         // fails, and makes the callback's first observable action the same
         // event that will be written to the authoritative raw journal.
         let (event_type, author) = match stream {
-            "mic" => ("user_speech", "User"),
-            "discord" => ("discord_speech", "Discord"),
+            "mic" => ("user_speech", "User".to_string()),
+            "discord" => ("discord_speech", self.discord_speaker_name()),
             _ => {
                 self.log_mgr.warn(
                     "ASR",
@@ -549,7 +563,7 @@ impl SessionManager {
                 .store(collecting, Ordering::SeqCst);
         }
         let display_text = if stream == "discord" {
-            format!("[Discord] {}", text)
+            format!("[{}] {}", self.discord_speaker_name(), text)
         } else {
             text.to_string()
         };

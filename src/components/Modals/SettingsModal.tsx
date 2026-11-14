@@ -1152,6 +1152,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </span>
               </div>
 
+              {/* Discord 参加者名設定 */}
+              <div className="flex flex-col gap-1.5 p-3 rounded-[6px] bg-[#08090a] border border-[#23252a]">
+                <label className="text-white font-medium flex items-center justify-between">
+                  <span>Discord 参加者名 (Discord User Name)</span>
+                  <span className="text-[10px] font-mono text-[#8a8f98]">
+                    Discord 話者識別名
+                  </span>
+                </label>
+                <input
+                  type="text"
+                  value={String(settings.discord_user_name ?? "")}
+                  onChange={(e) => onUpdateSetting("discord_user_name", e.target.value)}
+                  className="w-full linear-input py-1.5 px-2 bg-[#0f1011] text-[#d0d6e0] font-sans text-xs"
+                  placeholder="e.g. Discord / フレンド名"
+                />
+                <span className="text-[10px] text-[#62666d]">
+                  Discord 音声入力時に画面表示や発話記憶（AI会話履歴）に記録される話者名です（未入力時: Discord）
+                </span>
+              </div>
+
               <label className="flex items-center justify-between p-2.5 rounded-[6px] bg-[#08090a] border border-[#23252a] cursor-pointer">
                 <div>
                   <div className="text-white font-medium">
