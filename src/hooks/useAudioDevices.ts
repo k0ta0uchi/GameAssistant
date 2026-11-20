@@ -109,10 +109,13 @@ export function useAudioDevices(
         const target = prev;
         return target;
       });
+      if (selectedWindowRef.current) {
+        void fetchPreview(selectedWindowRef.current);
+      }
     } catch (e) {
       console.error("Failed to fetch windows:", e);
     }
-  }, []);
+  }, [fetchPreview]);
 
   // 選択中ウィンドウのプレビュー初回取得
   const lastFetchedWinRef = useRef<string>("");
@@ -122,6 +125,15 @@ export function useAudioDevices(
       void fetchPreview(selectedWindow);
     }
   }, [selectedWindow, fetchPreview]);
+
+  // セッション待機中のプレビュー定期自動更新 (5秒間隔)
+  useEffect(() => {
+    if (isSessionActive || !selectedWindow || !isTauriEnv()) return;
+    const timer = window.setInterval(() => {
+      void fetchPreview(selectedWindow);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [isSessionActive, selectedWindow, fetchPreview]);
 
   // 常時オーディオプレビュー (セッション開始前でもメーターを動かす)
   useEffect(() => {
