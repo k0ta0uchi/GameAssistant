@@ -511,7 +511,7 @@ fn capture_target(
     let settings = Settings::new(
         Window::from_raw_hwnd(target.hwnd as *mut _),
         CursorCaptureSettings::WithoutCursor,
-        DrawBorderSettings::Default,
+        DrawBorderSettings::WithoutBorder,
         SecondaryWindowSettings::Exclude,
         MinimumUpdateIntervalSettings::Default,
         DirtyRegionSettings::Default,
