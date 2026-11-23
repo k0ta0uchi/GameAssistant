@@ -5,16 +5,21 @@ use std::{
     collections::HashMap,
     io::Cursor,
     sync::{mpsc, Mutex, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows::{
     core::PWSTR,
     Win32::{
-        Foundation::{CloseHandle, BOOL, HWND, LPARAM, POINT, RECT},
+        Foundation::{CloseHandle, BOOL, HANDLE, HWND, LPARAM, POINT, RECT},
         Graphics::{
             Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS},
-            Gdi::ClientToScreen,
+            Gdi::{
+                ClientToScreen, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject,
+                SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
+                HGDIOBJ,
+            },
         },
+        Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS},
         System::Threading::{
             OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
             PROCESS_QUERY_LIMITED_INFORMATION,
@@ -64,17 +69,25 @@ fn read_identity(hwnd: HWND) -> Option<WindowIdentity> {
         if pid == 0 {
             return None;
         }
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
-        let mut exe = vec![0u16; 32768];
-        let mut size = exe.len() as u32;
-        let result = QueryFullProcessImageNameW(
-            process,
-            PROCESS_NAME_FORMAT(0),
-            PWSTR(exe.as_mut_ptr()),
-            &mut size,
-        );
-        let _ = CloseHandle(process);
-        result.ok()?;
+        let executable = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(process) => {
+                let mut exe = vec![0u16; 32768];
+                let mut size = exe.len() as u32;
+                let result = QueryFullProcessImageNameW(
+                    process,
+                    PROCESS_NAME_FORMAT(0),
+                    PWSTR(exe.as_mut_ptr()),
+                    &mut size,
+                );
+                let _ = CloseHandle(process);
+                if result.is_ok() {
+                    String::from_utf16_lossy(&exe[..size as usize])
+                } else {
+                    format!("<restricted:pid={pid}>")
+                }
+            }
+            Err(_) => format!("<restricted:pid={pid}>"),
+        };
         let owner = GetWindow(hwnd, GW_OWNER).unwrap_or_default();
         let is_root_owner = owner.0 as usize == 0;
         let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
@@ -84,7 +97,7 @@ fn read_identity(hwnd: HWND) -> Option<WindowIdentity> {
             thread_id,
             title: String::from_utf16_lossy(&title[..n as usize]),
             class_name: String::from_utf16_lossy(&class[..c as usize]),
-            executable: String::from_utf16_lossy(&exe[..size as usize]),
+            executable: executable,
             is_root_owner,
             style,
         })
@@ -348,6 +361,7 @@ fn resolve_identity(
 }
 
 static TARGETS: OnceLock<Mutex<HashMap<String, TargetBinding>>> = OnceLock::new();
+static PREVIEW_ERROR_LOG: OnceLock<Mutex<HashMap<String, (String, Instant)>>> = OnceLock::new();
 static CAPTURE_GATE: Mutex<()> = Mutex::new(());
 /// An explicit user selection may bind a restarted process. Recovery never changes PID.
 pub fn select_target(title: &str) {
@@ -357,6 +371,9 @@ pub fn select_target(title: &str) {
     let _ = target_for(title);
 }
 fn target_for(title: &str) -> Option<TargetBinding> {
+    target_for_mode(title, false)
+}
+fn target_for_mode(title: &str, allow_rebind_dead_pid: bool) -> Option<TargetBinding> {
     if title.trim().is_empty() {
         return None;
     }
@@ -366,10 +383,24 @@ fn target_for(title: &str) -> Option<TargetBinding> {
         .lock()
         .ok()?;
     let updated_binding = if let Some(existing) = targets.get(title) {
-        let resolved = resolve_binding(existing, &all)?;
-        TargetBinding {
-            base_title: existing.base_title.clone(),
-            identity: resolved,
+        if let Some(resolved) = resolve_binding(existing, &all) {
+            TargetBinding {
+                base_title: existing.base_title.clone(),
+                identity: resolved,
+            }
+        } else if allow_rebind_dead_pid && !all.iter().any(|w| w.pid == existing.identity.pid) {
+            // プレビュー専用経路で、バインド先のプロセス自体が既に終了していた場合のみ再バインドを許可
+            let matches: Vec<_> = all.iter().filter(|w| w.title == title).collect();
+            if matches.len() != 1 {
+                targets.remove(title);
+                return None;
+            }
+            TargetBinding {
+                base_title: title.to_string(),
+                identity: matches[0].clone(),
+            }
+        } else {
+            return None;
         }
     } else {
         let matches: Vec<_> = all.iter().filter(|w| w.title == title).collect();
@@ -481,6 +512,133 @@ impl GraphicsCaptureApiHandler for Snapshot {
         Ok(())
     }
 }
+struct CaptureOutput {
+    target: WindowIdentity,
+    image: String,
+    method: &'static str,
+    fallback_reason: Option<String>,
+}
+
+struct PrintWindowGuard {
+    hdc: HDC,
+    bitmap: HBITMAP,
+    old_obj: HGDIOBJ,
+}
+impl Drop for PrintWindowGuard {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.old_obj.is_invalid() {
+                let _ = SelectObject(self.hdc, self.old_obj);
+            }
+            if !self.bitmap.is_invalid() {
+                let _ = DeleteObject(HGDIOBJ(self.bitmap.0));
+            }
+            if !self.hdc.is_invalid() {
+                let _ = DeleteDC(self.hdc);
+            }
+        }
+    }
+}
+
+fn capture_with_print_window(binding: &TargetBinding) -> Result<String, String> {
+    let hwnd = HWND(binding.identity.hwnd as *mut _);
+    unsafe {
+        let before = read_identity(hwnd).ok_or_else(|| "target closed".to_string())?;
+        if !same_process_and_window_type(&binding.identity, &before)
+            || !is_title_compatible_with_binding(binding, &before.title)
+        {
+            return Err("target identity changed or reused by different window".to_string());
+        }
+        if IsIconic(hwnd).as_bool() {
+            return Err("target minimized".to_string());
+        }
+        let mut client = RECT::default();
+        GetClientRect(hwnd, &mut client).map_err(|e| e.to_string())?;
+        let width = client.right - client.left;
+        let height = client.bottom - client.top;
+        if width <= 0 || height <= 0 {
+            return Err("client bounds empty".to_string());
+        }
+        let hdc = CreateCompatibleDC(HDC::default());
+        if hdc.is_invalid() {
+            return Err("CreateCompatibleDC failed".to_string());
+        }
+        let mut bmi = BITMAPINFO::default();
+        bmi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height, // top-down DIB
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        };
+        let mut bits_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, HANDLE::default(), 0)
+            .map_err(|e| {
+                let _ = DeleteDC(hdc);
+                format!("CreateDIBSection failed: {e}")
+            })?;
+        if bitmap.is_invalid() || bits_ptr.is_null() {
+            if !bitmap.is_invalid() {
+                let _ = DeleteObject(HGDIOBJ(bitmap.0));
+            }
+            let _ = DeleteDC(hdc);
+            return Err("CreateDIBSection returned null".to_string());
+        }
+        let old_obj = SelectObject(hdc, HGDIOBJ(bitmap.0));
+        let _guard = PrintWindowGuard {
+            hdc,
+            bitmap,
+            old_obj,
+        };
+        // PW_CLIENTONLY (1) | PW_RENDERFULLCONTENT (2) = 3: 対象HWNDのクライアント領域のみを取得
+        let ok = PrintWindow(hwnd, hdc, PRINT_WINDOW_FLAGS(3)).as_bool();
+        if !ok {
+            return Err("PrintWindow failed".to_string());
+        }
+        let pixel_count = (width as usize)
+            .checked_mul(height as usize)
+            .ok_or_else(|| "dimension overflow".to_string())?;
+        let byte_len = pixel_count
+            .checked_mul(4)
+            .ok_or_else(|| "byte length overflow".to_string())?;
+        let src = std::slice::from_raw_parts(bits_ptr as *const u8, byte_len);
+        let mut rgba = Vec::with_capacity(byte_len);
+        for chunk in src.chunks_exact(4) {
+            // BGRA -> RGBA (GDIはalphaを0で返すため255へ正規化)
+            rgba.push(chunk[2]);
+            rgba.push(chunk[1]);
+            rgba.push(chunk[0]);
+            rgba.push(255);
+        }
+        let after =
+            read_identity(hwnd).ok_or_else(|| "target closed during PrintWindow".to_string())?;
+        if !same_process_and_window_type(&binding.identity, &after)
+            || !is_title_compatible_with_binding(binding, &after.title)
+        {
+            return Err("target changed during PrintWindow".to_string());
+        }
+        let mut after_client = RECT::default();
+        GetClientRect(hwnd, &mut after_client).map_err(|e| e.to_string())?;
+        if after_client.right - after_client.left != width
+            || after_client.bottom - after_client.top != height
+        {
+            return Err("target resized during PrintWindow".to_string());
+        }
+        let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
+            ImageBuffer::from_raw(width as u32, height as u32, rgba)
+                .ok_or_else(|| "invalid PrintWindow image buffer".to_string())?;
+        let mut bytes = Cursor::new(Vec::new());
+        img.write_to(&mut bytes, image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?;
+        Ok(format!(
+            "data:image/png;base64,{}",
+            BASE64.encode(bytes.into_inner())
+        ))
+    }
+}
+
 pub fn capture_window_base64(title: &str) -> Option<String> {
     capture_window_with_log(title, None)
 }
@@ -488,43 +646,159 @@ pub fn capture_window_with_log(
     title: &str,
     log: Option<&crate::logger::LogManager>,
 ) -> Option<String> {
-    let result = capture_target(title, log);
+    let result = capture_target_with_mode(title, false, log);
     if let Some(log) = log {
         match &result {
-            Ok((target, _)) => log.info("Capture", &format!("target_title={:?} target_hwnd={} target_pid={} target_executable={:?} target_class={:?} capture_method=WGC capture_hwnd={} capture_status=ready reconnect_reason=snapshot_session fallback_reason=none", title, target.hwnd, target.pid, target.executable, target.class_name, target.hwnd)),
-            Err(error) => log.warn("Capture", &format!("target_title={:?} capture_method=WGC capture_status=CaptureUnavailable reconnect_reason={:?} fallback_reason=disabled", title, error)),
+            Ok(out) => {
+                let fallback = out.fallback_reason.as_deref().unwrap_or("none");
+                log.info(
+                    "Capture",
+                    &format!(
+                        "target_title={:?} target_hwnd={} target_pid={} target_executable={:?} target_class={:?} capture_method={} capture_hwnd={} capture_status=ready reconnect_reason=snapshot_session fallback_reason={}",
+                        title,
+                        out.target.hwnd,
+                        out.target.pid,
+                        out.target.executable,
+                        out.target.class_name,
+                        out.method,
+                        out.target.hwnd,
+                        fallback
+                    ),
+                );
+            }
+            Err(error) => log.warn(
+                "Capture",
+                &format!(
+                    "target_title={:?} capture_method=WGC capture_status=CaptureUnavailable reconnect_reason={:?} fallback_reason=print_window_failed",
+                    title, error
+                ),
+            ),
         }
     }
-    result.ok().map(|(_, image)| image)
+    result.ok().map(|out| out.image)
 }
-fn capture_target(
+
+pub fn capture_window_preview_with_log(
     title: &str,
     log: Option<&crate::logger::LogManager>,
-) -> Result<(WindowIdentity, String), String> {
+) -> Option<String> {
+    let result = capture_target_with_mode(title, true, log);
+    if let Some(log) = log {
+        match &result {
+            Ok(out) => {
+                if let Ok(mut cache) = PREVIEW_ERROR_LOG
+                    .get_or_init(|| Mutex::new(HashMap::new()))
+                    .lock()
+                {
+                    cache.remove(title);
+                }
+                let fallback = out.fallback_reason.as_deref().unwrap_or("none");
+                log.info(
+                    "Capture",
+                    &format!(
+                        "target_title={:?} target_hwnd={} target_pid={} target_executable={:?} target_class={:?} capture_method={} capture_hwnd={} capture_status=ready reconnect_reason=preview_snapshot fallback_reason={}",
+                        title,
+                        out.target.hwnd,
+                        out.target.pid,
+                        out.target.executable,
+                        out.target.class_name,
+                        out.method,
+                        out.target.hwnd,
+                        fallback
+                    ),
+                );
+            }
+            Err(error) => {
+                let should_log = PREVIEW_ERROR_LOG
+                    .get_or_init(|| Mutex::new(HashMap::new()))
+                    .lock()
+                    .map(|mut cache| {
+                        let now = Instant::now();
+                        match cache.get(title) {
+                            Some((prev_err, last_at))
+                                if prev_err == error
+                                    && now.duration_since(*last_at) < Duration::from_secs(60) =>
+                            {
+                                false
+                            }
+                            _ => {
+                                cache.insert(title.to_string(), (error.clone(), now));
+                                true
+                            }
+                        }
+                    })
+                    .unwrap_or(true);
+                if should_log {
+                    log.warn(
+                        "Capture",
+                        &format!(
+                            "target_title={:?} capture_method=WGC capture_status=CaptureUnavailable reconnect_reason={:?} fallback_reason=preview_unavailable",
+                            title, error
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    result.ok().map(|out| out.image)
+}
+
+fn capture_target_with_mode(
+    title: &str,
+    allow_rebind_dead_pid: bool,
+    log: Option<&crate::logger::LogManager>,
+) -> Result<CaptureOutput, String> {
     let _guard = CAPTURE_GATE.try_lock().map_err(|_| "capture_busy")?;
-    let binding = target_for(title).ok_or("target missing, inaccessible, or ambiguous")?;
+    let binding = target_for_mode(title, allow_rebind_dead_pid)
+        .ok_or("target missing, inaccessible, or ambiguous")?;
     let target = binding.identity.clone();
     if let Some(log) = log {
-        log.info("Capture", &format!("target_title={:?} target_hwnd={} target_pid={} target_executable={:?} target_class={:?} capture_method=WGC capture_hwnd={} capture_status=starting reconnect_reason=new_snapshot_session fallback_reason=disabled", title, target.hwnd, target.pid, target.executable, target.class_name, target.hwnd));
+        log.info(
+            "Capture",
+            &format!(
+                "target_title={:?} target_hwnd={} target_pid={} target_executable={:?} target_class={:?} capture_method=WGC capture_hwnd={} capture_status=starting reconnect_reason=new_snapshot_session fallback_reason=none",
+                title, target.hwnd, target.pid, target.executable, target.class_name, target.hwnd
+            ),
+        );
     }
-    let (sender, receiver) = mpsc::sync_channel(1);
-    let settings = Settings::new(
-        Window::from_raw_hwnd(target.hwnd as *mut _),
-        CursorCaptureSettings::WithoutCursor,
-        DrawBorderSettings::WithoutBorder,
-        SecondaryWindowSettings::Exclude,
-        MinimumUpdateIntervalSettings::Default,
-        DirtyRegionSettings::Default,
-        ColorFormat::Rgba8,
-        (binding, sender),
-    );
-    let control = Snapshot::start_free_threaded(settings).map_err(|e| e.to_string())?;
-    let result = receiver
-        .recv_timeout(Duration::from_secs(2))
-        .map_err(|_| "frame timeout".to_string())
-        .and_then(|r| r);
-    let _ = control.stop();
-    result.map(|image| (target, image))
+    let wgc_result = (|| -> Result<String, String> {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let settings = Settings::new(
+            Window::from_raw_hwnd(target.hwnd as *mut _),
+            CursorCaptureSettings::WithoutCursor,
+            DrawBorderSettings::WithoutBorder,
+            SecondaryWindowSettings::Exclude,
+            MinimumUpdateIntervalSettings::Default,
+            DirtyRegionSettings::Default,
+            ColorFormat::Rgba8,
+            (binding.clone(), sender),
+        );
+        let control = Snapshot::start_free_threaded(settings).map_err(|e| e.to_string())?;
+        let res = receiver
+            .recv_timeout(Duration::from_millis(900))
+            .map_err(|_| "frame timeout".to_string())
+            .and_then(|r| r);
+        let _ = control.stop();
+        res
+    })();
+
+    match wgc_result {
+        Ok(image) => Ok(CaptureOutput {
+            target,
+            image,
+            method: "WGC",
+            fallback_reason: None,
+        }),
+        Err(wgc_err) => match capture_with_print_window(&binding) {
+            Ok(image) => Ok(CaptureOutput {
+                target,
+                image,
+                method: "PrintWindow",
+                fallback_reason: Some(wgc_err),
+            }),
+            Err(pw_err) => Err(format!("wgc={wgc_err}; print_window={pw_err}")),
+        },
+    }
 }
 
 #[cfg(test)]

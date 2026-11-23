@@ -196,7 +196,7 @@ async fn capture_window_preview(
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(3),
         tokio::task::spawn_blocking(move || {
-            window_capture::capture_window_with_log(&title, Some(&log))
+            window_capture::capture_window_preview_with_log(&title, Some(&log))
         }),
     )
     .await

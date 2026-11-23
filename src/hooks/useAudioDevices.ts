@@ -67,15 +67,19 @@ export function useAudioDevices(
     setPreviewImage("");
   }, [selectedWindow]);
 
+  const previewInFlightRef = useRef<boolean>(false);
   const fetchPreview = useCallback(async (targetWindowName?: string) => {
     const win = targetWindowName || selectedWindowRef.current;
-    if (!win) return;
+    if (!win || previewInFlightRef.current) return;
+    previewInFlightRef.current = true;
     try {
       const preview = await captureWindowPreviewApi(win);
       if (win === selectedWindowRef.current) setPreviewImage(preview || "");
     } catch (e) {
       if (win === selectedWindowRef.current) setPreviewImage("");
       console.error("Failed to fetch preview:", e);
+    } finally {
+      previewInFlightRef.current = false;
     }
   }, []);
 
