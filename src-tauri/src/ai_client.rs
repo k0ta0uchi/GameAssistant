@@ -597,10 +597,15 @@ impl AiClient {
                             if status_code.is_success() {
                                 if let Ok(resp_json) = resp.json::<serde_json::Value>().await {
                                     let mut text_result = String::new();
+                                    let mut finish_reason: Option<String> = None;
                                     if let Some(candidates) =
                                         resp_json.get("candidates").and_then(|c| c.as_array())
                                     {
                                         if let Some(first) = candidates.first() {
+                                            finish_reason = first
+                                                .get("finishReason")
+                                                .and_then(|r| r.as_str())
+                                                .map(|s| s.to_string());
                                             if let Some(parts) = first
                                                 .get("content")
                                                 .and_then(|c| c.get("parts"))
@@ -632,6 +637,22 @@ impl AiClient {
                                     // 3. テキスト内に混入した思考タグ (<thought>...</thought> 等) を完全除去
                                     let clean = strip_thought_artifacts(&text_result);
                                     if !clean.is_empty() {
+                                        if finish_reason.as_deref() == Some("MAX_TOKENS") {
+                                            let usage = resp_json.get("usageMetadata");
+                                            let out_tokens = usage
+                                                .and_then(|u| u.get("candidatesTokenCount"))
+                                                .and_then(|v| v.as_u64());
+                                            let thought_tokens = usage
+                                                .and_then(|u| u.get("thoughtsTokenCount"))
+                                                .and_then(|v| v.as_u64());
+                                            crate::logger::global_warn(
+                                                "Gemini",
+                                                &format!(
+                                                    "Output truncated at MAX_TOKENS model='{}', key_index={}, candidates_tokens={:?}, thoughts_tokens={:?}",
+                                                    m_name, idx, out_tokens, thought_tokens
+                                                ),
+                                            );
+                                        }
                                         crate::logger::global_info(
                                             "Gemini",
                                             &format!(

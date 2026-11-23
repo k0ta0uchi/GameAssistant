@@ -270,7 +270,8 @@ impl SessionManager {
         let options = AiGenerateOptions {
             system_instruction: Some(full_blog_prompt),
             temperature: Some(0.7),
-            max_output_tokens: Some(4000),
+            // ThinkingトークンもmaxOutputTokensに含まれるため、長文記事が途中切断されないよう十分な上限を確保する
+            max_output_tokens: Some(16384),
             image_base64: None,
             thinking_budget,
         };
