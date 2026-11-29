@@ -882,12 +882,7 @@ impl SessionManager {
                 }
 
                 let gemini_key = session_clone.get_effective_gemini_key();
-                let st_file = crate::settings::load_settings_file(&session_clone.root_dir);
-                let model = st_file
-                    .get("gemini_model")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("latest")
-                    .to_string();
+                let model = session_clone.resolve_blog_gemini_model();
                 let blog_prompt = crate::prompts::get_prompt(
                     &session_clone.root_dir,
                     "blog_writer_system_prompt",

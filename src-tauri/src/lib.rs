@@ -1323,7 +1323,10 @@ async fn session_generate_blog(
     } else {
         credentials::get_secret(&state.root_dir, "gemini_api_key").unwrap_or_default()
     };
-    let model = gemini_model.unwrap_or_else(|| "latest".to_string());
+    let model = state.session_mgr.resolve_blog_gemini_model();
+    let model = gemini_model
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or(model);
     let prompt = blog_system_prompt.unwrap_or_default();
     state
         .session_mgr

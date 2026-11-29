@@ -89,6 +89,26 @@ pub(crate) fn build_blog_source_text(rows: &[StoredMemory]) -> Result<String, St
 
 impl SessionManager {
     /// note ブログ記事の自動執筆 (5,000文字規模 & スキル注入)
+    /// ブログ生成に使用する Gemini モデルを解決する。
+    /// `blog_gemini_model` が未設定/空の場合は通常の `gemini_model` にフォールバックする。
+    pub fn resolve_blog_gemini_model(&self) -> String {
+        let st = crate::settings::load_settings_file(&self.root_dir);
+        if let Some(blog_model) = st
+            .get("blog_gemini_model")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "same_as_assistant")
+        {
+            return blog_model.to_string();
+        }
+        st.get("gemini_model")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("latest")
+            .to_string()
+    }
+
     pub async fn generate_blog_article(
         &self,
         gemini_api_key: &str,
@@ -308,12 +328,7 @@ impl SessionManager {
                     .to_string(),
             );
         }
-        let st = crate::settings::load_settings_file(&self.root_dir);
-        let model = st
-            .get("gemini_model")
-            .and_then(|value| value.as_str())
-            .unwrap_or("latest")
-            .to_string();
+        let model = self.resolve_blog_gemini_model();
 
         self.log_mgr.info(
             "Blog",

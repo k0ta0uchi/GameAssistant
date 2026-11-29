@@ -228,6 +228,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const needsManualGeminiModel =
     geminiModelValue !== "latest" &&
     !geminiModelOptions.includes(geminiModelValue);
+  const blogGeminiModelValue = String(settings.blog_gemini_model || "");
+  const needsManualBlogGeminiModel =
+    blogGeminiModelValue !== "" &&
+    blogGeminiModelValue !== "latest" &&
+    !geminiModelOptions.includes(blogGeminiModelValue);
 
   // ローカル記憶要約 (Gemma) state
   const [localSummaryStatus, setLocalSummaryStatus] =
@@ -899,7 +904,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="p-3 rounded-[8px] bg-[#08090a] border border-[#23252a] flex flex-col gap-2.5">
                 <div className="flex items-center justify-between">
                   <span className="text-white font-semibold">
-                    Gemini 応答モデル
+                    Gemini 応答モデル（アシスタント応答・自動実況）
                   </span>
                   <button
                     type="button"
@@ -949,8 +954,61 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 )}
                 <div className="text-[11px] text-[#62666d] leading-relaxed">
-                  「最新モデルを自動選択」は Gemini API
-                  のモデル一覧から常に最新のモデルを使用します。会話応答・自動実況・ブログ生成のすべてに適用されます。
+                  通常の会話応答・自動実況で使用するモデルです。「最新モデルを自動選択」は
+                  Gemini API のモデル一覧から最新のモデルを使用します。
+                </div>
+              </div>
+
+              {/* ブログ作成用 Gemini モデル */}
+              <div className="p-3 rounded-[8px] bg-[#08090a] border border-[#23252a] flex flex-col gap-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-white font-semibold">
+                    ブログ作成用 Gemini モデル
+                  </span>
+                </div>
+                <select
+                  aria-label="ブログ作成用 Gemini モデル"
+                  value={blogGeminiModelValue}
+                  onChange={(e) =>
+                    onUpdateSetting("blog_gemini_model", e.target.value)
+                  }
+                  disabled={loadingGeminiModels}
+                  className="w-full px-2.5 py-2 rounded-[6px] bg-[#0f1011] border border-[#2a2e36] text-xs text-white"
+                >
+                  <option value="">
+                    アシスタント応答と同じモデルを使用 (デフォルト)
+                  </option>
+                  <option value="latest">最新モデルを自動選択</option>
+                  {needsManualBlogGeminiModel && (
+                    <option value={blogGeminiModelValue}>
+                      {blogGeminiModelValue} (手動設定)
+                    </option>
+                  )}
+                  {geminiModelOptions.map((model) => (
+                    <option key={`blog-${model}`} value={model}>
+                      {model}
+                    </option>
+                  ))}
+                </select>
+                {geminiModelsError && (
+                  <div className="text-[10px] text-[#8a8f98] leading-relaxed">
+                    手動でブログ用モデル名を入力してください（空欄でアシスタント応答と同じモデルを使用）:
+                    <input
+                      value={
+                        blogGeminiModelValue === "latest"
+                          ? ""
+                          : blogGeminiModelValue
+                      }
+                      onChange={(e) =>
+                        onUpdateSetting("blog_gemini_model", e.target.value)
+                      }
+                      placeholder="gemini-2.5-pro"
+                      className="mt-1 w-full px-2 py-1 rounded bg-[#0f1011] border border-[#2a2e36] text-xs text-white font-mono"
+                    />
+                  </div>
+                )}
+                <div className="text-[11px] text-[#62666d] leading-relaxed">
+                  セッション終了時の自動ブログ生成・選択メモリーからのブログ生成で使用するモデルを指定します。
                 </div>
               </div>
               {/* モデル保存先（バックエンド契約に合わせて読み取り専用） */}
