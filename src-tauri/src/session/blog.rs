@@ -318,30 +318,60 @@ impl SessionManager {
         &self,
         ids: &[String],
     ) -> Result<(String, String), String> {
-        let sources = self.collect_selected_blog_sources(ids).await?;
-        let logs = build_blog_source_text(&sources)?;
+        let sources = match self.collect_selected_blog_sources(ids).await {
+            Ok(s) => s,
+            Err(err) => {
+                self.log_mgr.error(
+                    "Blog",
+                    &format!("trigger=selected_memories_blog status=failed stage=collect_sources error={err}"),
+                );
+                return Err(err);
+            }
+        };
+        let logs = match build_blog_source_text(&sources) {
+            Ok(text) => text,
+            Err(err) => {
+                self.log_mgr.error(
+                    "Blog",
+                    &format!("trigger=selected_memories_blog status=failed stage=build_source_text error={err}"),
+                );
+                return Err(err);
+            }
+        };
 
         let gemini_key = self.get_effective_gemini_key();
         if gemini_key.trim().is_empty() {
-            return Err(
-                "Gemini API キーが未設定のため選択メモリーのブログを生成できません。設定画面でAPIキーを保存してください。"
-                    .to_string(),
+            let err = "Gemini API キーが未設定のため選択メモリーのブログを生成できません。設定画面でAPIキーを保存してください。".to_string();
+            self.log_mgr.error(
+                "Blog",
+                &format!("trigger=selected_memories_blog status=failed stage=preflight error={err}"),
             );
+            return Err(err);
         }
         let model = self.resolve_blog_gemini_model();
 
         self.log_mgr.info(
             "Blog",
             &format!(
-                "trigger=selected_memories_blog status=generation_started requested={} resolved={}",
+                "trigger=selected_memories_blog status=generation_started requested={} resolved={} model={}",
                 ids.len(),
-                sources.len()
+                sources.len(),
+                model
             ),
         );
-        let article = self
+        let article = match self
             .generate_blog_article_from_history(&gemini_key, &model, "", logs)
             .await
-            .map_err(|err| format!("generation_failed: {err}"))?;
+        {
+            Ok(a) => a,
+            Err(err) => {
+                self.log_mgr.error(
+                    "Blog",
+                    &format!("trigger=selected_memories_blog status=failed stage=generation error={err}"),
+                );
+                return Err(format!("generation_failed: {err}"));
+            }
+        };
 
         // 保存は既存方針 (blogs/ + unique_blog_path) に従い、終了時生成と
         // 同時に走っても上書きしない。成功応答は保存成功後に返す。
@@ -353,10 +383,14 @@ impl SessionManager {
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_else(|| format!("{stamp}.md"));
-        std::fs::write(&filepath, &article).map_err(|err| {
+        if let Err(err) = std::fs::write(&filepath, &article) {
             // 生成成功・保存失敗: 保存済みと誤認させないため理由を区別する。
-            format!("save_failed: {err}")
-        })?;
+            self.log_mgr.error(
+                "Blog",
+                &format!("trigger=selected_memories_blog status=failed stage=save file={filename} error={err}"),
+            );
+            return Err(format!("save_failed: {err}"));
+        }
         self.log_mgr.info(
             "Blog",
             &format!(
