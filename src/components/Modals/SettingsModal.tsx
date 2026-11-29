@@ -234,6 +234,39 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     blogGeminiModelValue !== "latest" &&
     !geminiModelOptions.includes(blogGeminiModelValue);
 
+  // API Key 入力 state (暗号化ストア credentials.enc への保存用)
+  const [geminiApiKeyInput, setGeminiApiKeyInput] = useState<string>("");
+  const [braveApiKeyInput, setBraveApiKeyInput] = useState<string>("");
+  const [showGeminiKey, setShowGeminiKey] = useState<boolean>(false);
+  const [showBraveKey, setShowBraveKey] = useState<boolean>(false);
+  const [savingApiKey, setSavingApiKey] = useState<"gemini" | "brave" | null>(
+    null,
+  );
+  const [apiKeyMessage, setApiKeyMessage] = useState<string>("");
+
+  const handleSaveApiKey = async (
+    kind: "gemini" | "brave",
+    value: string,
+  ) => {
+    const settingKey = kind === "gemini" ? "gemini_api_key" : "brave_api_key";
+    setSavingApiKey(kind);
+    setApiKeyMessage("");
+    try {
+      await onUpdateSetting(settingKey, value.trim(), { throwOnError: true });
+      if (kind === "gemini") setGeminiApiKeyInput("");
+      else setBraveApiKeyInput("");
+      setApiKeyMessage(
+        value.trim()
+          ? `${kind === "gemini" ? "Gemini" : "Brave"} APIキーを暗号化保存しました`
+          : `${kind === "gemini" ? "Gemini" : "Brave"} APIキーを削除しました`,
+      );
+    } catch (e) {
+      setApiKeyMessage(`保存に失敗しました: ${String(e)}`);
+    } finally {
+      setSavingApiKey(null);
+    }
+  };
+
   // ローカル記憶要約 (Gemma) state
   const [localSummaryStatus, setLocalSummaryStatus] =
     useState<LocalSummaryStatus | null>(null);
@@ -893,6 +926,141 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </option>
                   ))}
                 </select>
+              </div>
+
+              {/* API Keys (Gemini / Brave Search) */}
+              <div className="p-3 rounded-[8px] bg-[#08090a] border border-[#23252a] flex flex-col gap-3">
+                <div className="flex items-center gap-2 text-white font-semibold">
+                  <Key className="w-3.5 h-3.5 text-[#e4f222]" />
+                  <span>API Keys (credentials.enc 暗号化保存)</span>
+                </div>
+
+                {/* Gemini API Key */}
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[#8a8f98] font-medium">
+                      Gemini API Key
+                    </label>
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                        settings.has_gemini_api_key
+                          ? "text-[#4ade80] bg-[#27a644]/10 border-[#27a644]/30"
+                          : "text-[#8a8f98] bg-[#161718] border-[#23252a]"
+                      }`}
+                    >
+                      {settings.has_gemini_api_key
+                        ? "設定済み"
+                        : "未設定 (.env参照)"}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type={showGeminiKey ? "text" : "password"}
+                      value={geminiApiKeyInput}
+                      onChange={(e) => setGeminiApiKeyInput(e.target.value)}
+                      placeholder="AIza... (カンマ区切りで複数登録可)"
+                      className="flex-1 linear-input py-1.5 px-2 bg-[#0f1011] text-[#d0d6e0] font-mono text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowGeminiKey((v) => !v)}
+                      className="px-2 py-1.5 rounded text-[11px] bg-[#161718] border border-[#2a2e36] text-[#8a8f98] hover:text-white"
+                    >
+                      {showGeminiKey ? "隠す" : "表示"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        savingApiKey !== null || !geminiApiKeyInput.trim()
+                      }
+                      onClick={() =>
+                        void handleSaveApiKey("gemini", geminiApiKeyInput)
+                      }
+                      className="px-2.5 py-1.5 rounded text-[11px] font-medium bg-[#e4f222] text-black hover:bg-[#d5e31d] disabled:opacity-40"
+                    >
+                      {savingApiKey === "gemini" ? "保存中..." : "保存"}
+                    </button>
+                    {Boolean(settings.has_gemini_api_key) && (
+                      <button
+                        type="button"
+                        disabled={savingApiKey !== null}
+                        onClick={() => void handleSaveApiKey("gemini", "")}
+                        className="px-2 py-1.5 rounded text-[11px] bg-[#161718] border border-red-500/30 text-red-400 hover:bg-red-950/30 disabled:opacity-40"
+                      >
+                        削除
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Brave Search API Key */}
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[#8a8f98] font-medium">
+                      Brave Search API Key (任意)
+                    </label>
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded border ${
+                        settings.has_brave_api_key
+                          ? "text-[#4ade80] bg-[#27a644]/10 border-[#27a644]/30"
+                          : "text-[#8a8f98] bg-[#161718] border-[#23252a]"
+                      }`}
+                    >
+                      {settings.has_brave_api_key
+                        ? "設定済み"
+                        : "未設定 (.env参照)"}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type={showBraveKey ? "text" : "password"}
+                      value={braveApiKeyInput}
+                      onChange={(e) => setBraveApiKeyInput(e.target.value)}
+                      placeholder="BSA..."
+                      className="flex-1 linear-input py-1.5 px-2 bg-[#0f1011] text-[#d0d6e0] font-mono text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowBraveKey((v) => !v)}
+                      className="px-2 py-1.5 rounded text-[11px] bg-[#161718] border border-[#2a2e36] text-[#8a8f98] hover:text-white"
+                    >
+                      {showBraveKey ? "隠す" : "表示"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        savingApiKey !== null || !braveApiKeyInput.trim()
+                      }
+                      onClick={() =>
+                        void handleSaveApiKey("brave", braveApiKeyInput)
+                      }
+                      className="px-2.5 py-1.5 rounded text-[11px] font-medium bg-[#e4f222] text-black hover:bg-[#d5e31d] disabled:opacity-40"
+                    >
+                      {savingApiKey === "brave" ? "保存中..." : "保存"}
+                    </button>
+                    {Boolean(settings.has_brave_api_key) && (
+                      <button
+                        type="button"
+                        disabled={savingApiKey !== null}
+                        onClick={() => void handleSaveApiKey("brave", "")}
+                        className="px-2 py-1.5 rounded text-[11px] bg-[#161718] border border-red-500/30 text-red-400 hover:bg-red-950/30 disabled:opacity-40"
+                      >
+                        削除
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {apiKeyMessage && (
+                  <div className="text-[11px] text-[#4ade80]">
+                    {apiKeyMessage}
+                  </div>
+                )}
+                <div className="text-[10px] text-[#62666d] leading-relaxed">
+                  保存したキーは Windows DPAPI で暗号化され EXE 隣の{" "}
+                  <span className="font-mono">credentials.enc</span>{" "}
+                  に保存されます（セキュリティ保護のため既存のキー値は画面に表示されません）。
+                </div>
               </div>
             </div>
           )}
