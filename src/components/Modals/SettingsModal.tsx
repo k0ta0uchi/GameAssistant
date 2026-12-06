@@ -1790,6 +1790,219 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* 自動スクリーンショット & ギャラリー設定 */}
+              <div className="flex flex-col gap-2.5 p-3 rounded-[6px] bg-[#08090a] border border-[#23252a]">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-white font-medium">
+                      自動スクリーンショット & ギャラリー
+                    </div>
+                    <div className="text-[11px] text-[#62666d]">
+                      セッション中に対象ウィンドウをランダム間隔＋AI応答時に WebP 形式で保存します
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.auto_screenshot_enabled !== false}
+                    onChange={(e) =>
+                      onUpdateSetting("auto_screenshot_enabled", e.target.checked)
+                    }
+                    className="w-4 h-4 rounded accent-[#e4f222]"
+                  />
+                </div>
+
+                {settings.auto_screenshot_enabled !== false && (
+                  <div className="flex flex-col gap-2.5 pt-2 border-t border-[#23252a]">
+                    <label className="flex items-center justify-between cursor-pointer">
+                      <div>
+                        <div className="text-[12px] text-[#d0d6e0]">
+                          セッション終了時にギャラリーを自動で開く
+                        </div>
+                        <div className="text-[10px] text-[#62666d]">
+                          1枚以上保存された場合、別ウィンドウでサムネイル一覧を表示します
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={settings.screenshot_gallery_auto_open !== false}
+                        onChange={(e) =>
+                          onUpdateSetting(
+                            "screenshot_gallery_auto_open",
+                            e.target.checked,
+                          )
+                        }
+                        className="w-4 h-4 rounded accent-[#e4f222]"
+                      />
+                    </label>
+
+                    <div className="grid grid-cols-3 gap-2.5">
+                      <div className="flex flex-col gap-1">
+                        <label className="text-[11px] text-[#8a8f98] font-medium">
+                          最小間隔 (秒)
+                        </label>
+                        <input
+                          type="number"
+                          min="5"
+                          max="3600"
+                          value={Number(
+                            settings.screenshot_min_interval_sec ?? 30,
+                          )}
+                          onChange={(e) =>
+                            onUpdateSetting(
+                              "screenshot_min_interval_sec",
+                              Math.max(5, parseInt(e.target.value) || 30),
+                            )
+                          }
+                          className="linear-input py-1 px-2 bg-[#0f1011] text-[#d0d6e0] font-mono text-xs w-full"
+                        />
+                      </div>
+
+                      <div className="flex flex-col gap-1">
+                        <label className="text-[11px] text-[#8a8f98] font-medium">
+                          最大間隔 (秒)
+                        </label>
+                        <input
+                          type="number"
+                          min="5"
+                          max="3600"
+                          value={Number(
+                            settings.screenshot_max_interval_sec ?? 120,
+                          )}
+                          onChange={(e) =>
+                            onUpdateSetting(
+                              "screenshot_max_interval_sec",
+                              Math.max(5, parseInt(e.target.value) || 120),
+                            )
+                          }
+                          className="linear-input py-1 px-2 bg-[#0f1011] text-[#d0d6e0] font-mono text-xs w-full"
+                        />
+                      </div>
+
+                      <div className="flex flex-col gap-1">
+                        <label className="text-[11px] text-[#8a8f98] font-medium">
+                          容量上限 (MB)
+                        </label>
+                        <input
+                          type="number"
+                          min="100"
+                          max="51200"
+                          value={Number(
+                            settings.screenshot_max_storage_mb ?? 2048,
+                          )}
+                          onChange={(e) =>
+                            onUpdateSetting(
+                              "screenshot_max_storage_mb",
+                              Math.max(100, parseInt(e.target.value) || 2048),
+                            )
+                          }
+                          className="linear-input py-1 px-2 bg-[#0f1011] text-[#d0d6e0] font-mono text-xs w-full"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* プッシュ・トゥ・トーク (PTT) ホットキー設定 */}
+              <div className="flex flex-col gap-2 p-3 rounded-[6px] bg-[#08090a] border border-[#23252a]">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-white font-medium">
+                      Push-to-Talk (PTT) ホットキー
+                    </div>
+                    <div className="text-[11px] text-[#62666d] mt-0.5">
+                      押している間の発話をウェイクワード無しで直接 AI へ送信します（Ctrl / Shift / Alt 組み合わせ・マウスサイドボタン対応）
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onKeyDown={(e) => {
+                        if (e.currentTarget.dataset.recording !== "1") return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (e.key === "Escape") {
+                          e.currentTarget.dataset.recording = "0";
+                          e.currentTarget.textContent = String(settings.ptt_hotkey || "F9");
+                          return;
+                        }
+                        if (["Control", "Shift", "Alt", "Meta"].includes(e.key)) {
+                          return;
+                        }
+                        const parts: string[] = [];
+                        if (e.ctrlKey) parts.push("Ctrl");
+                        if (e.shiftKey) parts.push("Shift");
+                        if (e.altKey) parts.push("Alt");
+                        let mainKey = "";
+                        if (e.code === "Space") mainKey = "Space";
+                        else if (/^F([1-9]|1[0-2])$/.test(e.key)) mainKey = e.key;
+                        else if (/^[a-zA-Z0-9]$/.test(e.key)) mainKey = e.key.toUpperCase();
+                        else if (["Tab", "Enter", "Insert", "Delete", "Home", "End", "PageUp", "PageDown", "CapsLock"].includes(e.key)) mainKey = e.key;
+                        else if (e.code === "Backquote") mainKey = "Backquote";
+                        else if (/^Numpad[0-9]$/.test(e.code)) mainKey = e.code;
+                        if (!mainKey) return;
+                        parts.push(mainKey);
+                        const combo = parts.join("+");
+                        e.currentTarget.dataset.recording = "0";
+                        e.currentTarget.textContent = combo;
+                        onUpdateSetting("ptt_hotkey", combo);
+                      }}
+                      onMouseDown={(e) => {
+                        if (e.currentTarget.dataset.recording !== "1") return;
+                        if (e.button !== 1 && e.button !== 3 && e.button !== 4) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const parts: string[] = [];
+                        if (e.ctrlKey) parts.push("Ctrl");
+                        if (e.shiftKey) parts.push("Shift");
+                        if (e.altKey) parts.push("Alt");
+                        parts.push(e.button === 3 ? "Mouse4" : e.button === 4 ? "Mouse5" : "Mouse3");
+                        const combo = parts.join("+");
+                        e.currentTarget.dataset.recording = "0";
+                        e.currentTarget.textContent = combo;
+                        onUpdateSetting("ptt_hotkey", combo);
+                      }}
+                      onClick={(e) => {
+                        const btn = e.currentTarget;
+                        if (btn.dataset.recording === "1") {
+                          btn.dataset.recording = "0";
+                          btn.textContent = String(settings.ptt_hotkey || "F9");
+                        } else {
+                          btn.dataset.recording = "1";
+                          btn.textContent = "キー / ボタンを入力... (Escで取消)";
+                        }
+                      }}
+                      onBlur={(e) => {
+                        if (e.currentTarget.dataset.recording === "1") {
+                          e.currentTarget.dataset.recording = "0";
+                          e.currentTarget.textContent = String(settings.ptt_hotkey || "F9");
+                        }
+                      }}
+                      className="linear-input py-1.5 px-3 bg-[#0f1011] hover:border-[#5e6ad2] text-[#e4f222] font-mono text-xs min-w-[140px] text-center cursor-pointer"
+                      title="クリックして任意のキー・組み合わせを入力"
+                    >
+                      {String(settings.ptt_hotkey || "F9")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSetting("ptt_hotkey", "F9")}
+                      className="linear-btn-ghost py-1.5 px-2 text-[11px]"
+                      title="F9 にリセット"
+                    >
+                      F9
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateSetting("ptt_hotkey", "None")}
+                      className="linear-btn-ghost py-1.5 px-2 text-[11px] text-[#8a8f98]"
+                      title="PTT を無効化"
+                    >
+                      無効
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
           )}
 

@@ -204,6 +204,8 @@ impl SessionManager {
             }
         }
         self.session_id.lock().clear();
+        self.ptt_active.store(false, Ordering::SeqCst);
+        self.ptt_grace_until_ms.store(0, Ordering::SeqCst);
         *self.session_started_at.lock() = None;
         *self.session_started_instant.lock() = None;
         *self.session_start_request_id.lock() = None;
@@ -302,6 +304,256 @@ impl SessionManager {
                     }),
                 );
             }
+        }
+
+        // 0. セッション中ランダムスクリーンショット録画
+        {
+            let ss_enabled = settings
+                .get("auto_screenshot_enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let target_win = settings
+                .get("window")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if ss_enabled && !target_win.is_empty() {
+                self.screenshot_mgr.begin_session(
+                    &self.root_dir,
+                    &session_context.session_id,
+                    &target_win,
+                );
+                let session_for_ss = Arc::clone(self);
+                let ss_ctx = session_context.clone();
+                let log_ss = self.log_mgr.clone();
+                tauri::async_runtime::spawn(async move {
+                    use rand::Rng;
+                    loop {
+                        let st_now = crate::settings::load_settings_file(&session_for_ss.root_dir);
+                        let min_s = st_now
+                            .get("screenshot_min_interval_sec")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(30)
+                            .max(5);
+                        let max_s = st_now
+                            .get("screenshot_max_interval_sec")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(120)
+                            .max(min_s);
+                        let wait_sec = rand::thread_rng().gen_range(min_s..=max_s);
+                        tokio::time::sleep(tokio::time::Duration::from_secs(wait_sec)).await;
+
+                        if !session_for_ss.is_current_session(&ss_ctx) {
+                            return;
+                        }
+                        let st_cap = crate::settings::load_settings_file(&session_for_ss.root_dir);
+                        let enabled = st_cap
+                            .get("auto_screenshot_enabled")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(true);
+                        if !enabled {
+                            continue;
+                        }
+                        let win_title = st_cap
+                            .get("window")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        if win_title.is_empty() {
+                            continue;
+                        }
+                        let max_mb = st_cap
+                            .get("screenshot_max_storage_mb")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(2048);
+                        let mgr = session_for_ss.screenshot_mgr.clone();
+                        let root = session_for_ss.root_dir.clone();
+                        let sid = ss_ctx.session_id.clone();
+                        let log_bg = log_ss.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Ok((identity, img)) =
+                                crate::window_capture::capture_window_rgba_non_blocking(&win_title)
+                            {
+                                let effective_title = if !identity.title.trim().is_empty() {
+                                    identity.title.as_str()
+                                } else {
+                                    win_title.as_str()
+                                };
+                                mgr.update_window_title(&sid, effective_title);
+                                if let Err(e) =
+                                    mgr.save_rgba_frame(&root, &sid, &img, "random", max_mb)
+                                {
+                                    log_bg.warn(
+                                        "Screenshot",
+                                        &format!("random screenshot save failed: {e}"),
+                                    );
+                                }
+                            }
+                        })
+                        .await;
+                    }
+                });
+            }
+        }
+
+        // 0.6 PTT (Push-to-Talk) ホットキー監視ループ
+        #[cfg(target_os = "windows")]
+        {
+            let ptt_session = self.clone();
+            let ptt_ctx = session_context.clone();
+            let ptt_app = app_handle.clone();
+            tokio::spawn(async move {
+                use windows::Win32::UI::Input::KeyboardAndMouse::{
+                    GetAsyncKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
+                };
+                #[derive(Clone, Copy)]
+                struct PttBinding {
+                    ctrl: bool,
+                    shift: bool,
+                    alt: bool,
+                    main_vk: i32,
+                }
+                fn parse_single_vk(token: &str) -> Option<i32> {
+                    let t = token.trim().to_ascii_lowercase();
+                    if t.len() == 1 {
+                        let ch = t.as_bytes()[0];
+                        if ch.is_ascii_alphanumeric() {
+                            return Some(ch.to_ascii_uppercase() as i32);
+                        }
+                    }
+                    if let Some(num) = t.strip_prefix('f').and_then(|s| s.parse::<i32>().ok()) {
+                        if (1..=12).contains(&num) {
+                            return Some(0x70 + num - 1);
+                        }
+                    }
+                    if let Some(num) = t.strip_prefix("numpad").and_then(|s| s.parse::<i32>().ok()) {
+                        if (0..=9).contains(&num) {
+                            return Some(0x60 + num);
+                        }
+                    }
+                    match t.as_str() {
+                        "space" => Some(0x20),
+                        "tab" => Some(0x09),
+                        "enter" | "return" => Some(0x0D),
+                        "insert" | "ins" => Some(0x2D),
+                        "delete" | "del" => Some(0x2E),
+                        "home" => Some(0x24),
+                        "end" => Some(0x23),
+                        "pageup" | "pgup" => Some(0x21),
+                        "pagedown" | "pgdn" => Some(0x22),
+                        "capslock" => Some(0x14),
+                        "backquote" | "`" => Some(0xC0),
+                        "mouse3" | "middle" => Some(0x04),
+                        "mouse4" | "xbutton1" => Some(0x05),
+                        "mouse5" | "xbutton2" => Some(0x06),
+                        "rctrl" | "rightctrl" | "rightcontrol" => Some(0xA3),
+                        "rshift" | "rightshift" => Some(0xA1),
+                        "ralt" | "rightalt" => Some(0xA5),
+                        _ => None,
+                    }
+                }
+                fn parse_ptt_binding(spec: &str) -> Option<PttBinding> {
+                    let trimmed = spec.trim();
+                    if trimmed.is_empty() {
+                        return Some(PttBinding {
+                            ctrl: false,
+                            shift: false,
+                            alt: false,
+                            main_vk: 0x78, // VK_F9
+                        });
+                    }
+                    let lower = trimmed.to_ascii_lowercase();
+                    if matches!(lower.as_str(), "none" | "off" | "disabled") {
+                        return None;
+                    }
+                    let mut ctrl = false;
+                    let mut shift = false;
+                    let mut alt = false;
+                    let mut main_vk: Option<i32> = None;
+                    for part in trimmed.split('+') {
+                        let p = part.trim().to_ascii_lowercase();
+                        match p.as_str() {
+                            "ctrl" | "control" => ctrl = true,
+                            "shift" => shift = true,
+                            "alt" => alt = true,
+                            _ => {
+                                if let Some(vk) = parse_single_vk(&p) {
+                                    main_vk = Some(vk);
+                                }
+                            }
+                        }
+                    }
+                    main_vk.map(|vk| PttBinding {
+                        ctrl,
+                        shift,
+                        alt,
+                        main_vk: vk,
+                    })
+                }
+                #[inline]
+                unsafe fn vk_down(vk: i32) -> bool {
+                    (GetAsyncKeyState(vk) as u16 & 0x8000) != 0
+                }
+                let mut was_pressed = false;
+                let mut cached_key_name = String::new();
+                let mut tick_count: u32 = 0;
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                    if !ptt_session.is_current_session(&ptt_ctx) {
+                        ptt_session.ptt_active.store(false, Ordering::SeqCst);
+                        break;
+                    }
+                    if tick_count == 0 {
+                        let st = crate::settings::load_settings_file(&ptt_session.root_dir);
+                        cached_key_name = st
+                            .get("ptt_hotkey")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("F9")
+                            .to_string();
+                    }
+                    tick_count = (tick_count + 1) % 50;
+                    let Some(binding) = parse_ptt_binding(&cached_key_name) else {
+                        if was_pressed {
+                            was_pressed = false;
+                            ptt_session.ptt_active.store(false, Ordering::SeqCst);
+                        }
+                        continue;
+                    };
+                    let is_pressed = unsafe {
+                        vk_down(binding.main_vk)
+                            && (!binding.ctrl || vk_down(VK_CONTROL.0 as i32))
+                            && (!binding.shift || vk_down(VK_SHIFT.0 as i32))
+                            && (!binding.alt || vk_down(VK_MENU.0 as i32))
+                    };
+                    if is_pressed && !was_pressed {
+                        was_pressed = true;
+                        ptt_session.ptt_active.store(true, Ordering::SeqCst);
+                        ptt_session.ptt_grace_until_ms.store(0, Ordering::SeqCst);
+                        let tts = ptt_session.tts_mgr.clone();
+                        tokio::spawn(async move {
+                            let _ = tts.play_state_se(crate::tts::StateSeKind::WakeStart).await;
+                        });
+                        if let Some(ref handle) = ptt_app {
+                            let _ = handle.emit("ptt_status", serde_json::json!({ "active": true }));
+                        }
+                    } else if !is_pressed && was_pressed {
+                        was_pressed = false;
+                        let now_ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
+                        ptt_session
+                            .ptt_grace_until_ms
+                            .store(now_ms.saturating_add(1_800), Ordering::SeqCst);
+                        ptt_session.ptt_active.store(false, Ordering::SeqCst);
+                        if let Some(ref handle) = ptt_app {
+                            let _ = handle.emit("ptt_status", serde_json::json!({ "active": false }));
+                        }
+                    }
+                }
+            });
         }
 
         // 1. Twitch サービス連携
@@ -828,6 +1080,40 @@ impl SessionManager {
 
         let st = crate::settings::load_settings_file(&self.root_dir);
         let create_blog = automatic_blog_post_enabled(&st);
+        if let Some(ref stopped) = stopped_context {
+            if let Some((folder_name, saved_count)) =
+                self.screenshot_mgr.end_session(&stopped.session_id)
+            {
+                let auto_open = st
+                    .get("screenshot_gallery_auto_open")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                self.log_mgr.info(
+                    "Screenshot",
+                    &format!(
+                        "session screenshot recording ended: folder={} count={} auto_open={}",
+                        folder_name, saved_count, auto_open
+                    ),
+                );
+                if saved_count > 0 && auto_open {
+                    if let Some(handle) = app_handle.clone() {
+                        let folder_for_gallery = folder_name.clone();
+                        let log_for_gallery = self.log_mgr.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(err) = crate::open_or_focus_gallery_window(
+                                &handle,
+                                Some(&folder_for_gallery),
+                            ) {
+                                log_for_gallery.warn(
+                                    "Screenshot",
+                                    &format!("failed to open gallery window: {err}"),
+                                );
+                            }
+                        });
+                    }
+                }
+            }
+        }
 
         if create_blog {
             let Some(stopped_context) = stopped_context else {

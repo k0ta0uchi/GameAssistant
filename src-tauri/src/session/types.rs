@@ -263,7 +263,7 @@ pub enum BackfillResult {
 
 pub const SESSION_EVENT_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 pub const BLOG_FALLBACK_MAX_EVENTS: usize = 200;
-pub const BLOG_MAX_SOURCE_BYTES: usize = 64 * 1024;
+pub const BLOG_MAX_SOURCE_BYTES: usize = 512 * 1024;
 pub const MIN_ASR_PROMPT_CHARS: usize = 2;
 pub const MAX_CHAT_HISTORY_MESSAGES: usize = 40;
 pub const MAX_CHAT_HISTORY_CHARS: usize = 16 * 1024;

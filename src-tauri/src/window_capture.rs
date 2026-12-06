@@ -362,6 +362,7 @@ fn resolve_identity(
 
 static TARGETS: OnceLock<Mutex<HashMap<String, TargetBinding>>> = OnceLock::new();
 static PREVIEW_ERROR_LOG: OnceLock<Mutex<HashMap<String, (String, Instant)>>> = OnceLock::new();
+static PREVIEW_READY_LOG: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
 static CAPTURE_GATE: Mutex<()> = Mutex::new(());
 /// An explicit user selection may bind a restarted process. Recovery never changes PID.
 pub fn select_target(title: &str) {
@@ -454,10 +455,13 @@ fn client_box(target: &WindowIdentity, width: u32, height: u32) -> Option<(u32, 
 type CaptureError = Box<dyn std::error::Error + Send + Sync>;
 struct Snapshot {
     binding: TargetBinding,
-    sender: mpsc::SyncSender<Result<String, String>>,
+    sender: mpsc::SyncSender<Result<ImageBuffer<Rgba<u8>, Vec<u8>>, String>>,
 }
 impl GraphicsCaptureApiHandler for Snapshot {
-    type Flags = (TargetBinding, mpsc::SyncSender<Result<String, String>>);
+    type Flags = (
+        TargetBinding,
+        mpsc::SyncSender<Result<ImageBuffer<Rgba<u8>, Vec<u8>>, String>>,
+    );
     type Error = CaptureError;
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
         Ok(Self {
@@ -470,7 +474,7 @@ impl GraphicsCaptureApiHandler for Snapshot {
         frame: &mut Frame,
         control: InternalCaptureControl,
     ) -> Result<(), Self::Error> {
-        let result = (|| -> Result<String, CaptureError> {
+        let result = (|| -> Result<ImageBuffer<Rgba<u8>, Vec<u8>>, CaptureError> {
             let before =
                 read_identity(HWND(self.binding.identity.hwnd as *mut _)).ok_or("target closed")?;
             if !same_process_and_window_type(&self.binding.identity, &before)
@@ -487,8 +491,6 @@ impl GraphicsCaptureApiHandler for Snapshot {
             let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
                 ImageBuffer::from_raw(crop.2 - crop.0, crop.3 - crop.1, pixels)
                     .ok_or("invalid frame")?;
-            let mut bytes = Cursor::new(Vec::new());
-            img.write_to(&mut bytes, image::ImageFormat::Png)?;
             let after = read_identity(HWND(self.binding.identity.hwnd as *mut _))
                 .ok_or("target closed during capture")?;
             if !same_process_and_window_type(&self.binding.identity, &after)
@@ -497,10 +499,7 @@ impl GraphicsCaptureApiHandler for Snapshot {
             {
                 return Err("target changed during capture".into());
             }
-            Ok(format!(
-                "data:image/png;base64,{}",
-                BASE64.encode(bytes.into_inner())
-            ))
+            Ok(img)
         })()
         .map_err(|e| e.to_string());
         let _ = self.sender.try_send(result);
@@ -514,9 +513,39 @@ impl GraphicsCaptureApiHandler for Snapshot {
 }
 struct CaptureOutput {
     target: WindowIdentity,
-    image: String,
+    image: ImageBuffer<Rgba<u8>, Vec<u8>>,
     method: &'static str,
     fallback_reason: Option<String>,
+}
+
+fn encode_rgba_png_data_url(img: &ImageBuffer<Rgba<u8>, Vec<u8>>) -> Result<String, String> {
+    let mut bytes = Cursor::new(Vec::new());
+    img.write_to(&mut bytes, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok(format!(
+        "data:image/png;base64,{}",
+        BASE64.encode(bytes.into_inner())
+    ))
+}
+
+/// AI推論用の軽量WebPエンコード (長辺最大 1280px, 品質 80)
+fn encode_rgba_webp_for_ai(img: &ImageBuffer<Rgba<u8>, Vec<u8>>) -> Result<String, String> {
+    const MAX_AI_EDGE: u32 = 1280;
+    let (w, h) = img.dimensions();
+    let max_dim = w.max(h);
+    let resized;
+    let target: &ImageBuffer<Rgba<u8>, Vec<u8>> = if max_dim > MAX_AI_EDGE {
+        let scale = MAX_AI_EDGE as f32 / max_dim as f32;
+        let nw = ((w as f32 * scale).round() as u32).max(1);
+        let nh = ((h as f32 * scale).round() as u32).max(1);
+        resized = image::imageops::resize(img, nw, nh, image::imageops::FilterType::Triangle);
+        &resized
+    } else {
+        img
+    };
+    let encoder = webp::Encoder::from_rgba(target.as_raw(), target.width(), target.height());
+    let webp_mem = encoder.encode(80.0);
+    Ok(format!("data:image/webp;base64,{}", BASE64.encode(&*webp_mem)))
 }
 
 struct PrintWindowGuard {
@@ -540,7 +569,9 @@ impl Drop for PrintWindowGuard {
     }
 }
 
-fn capture_with_print_window(binding: &TargetBinding) -> Result<String, String> {
+fn capture_with_print_window(
+    binding: &TargetBinding,
+) -> Result<ImageBuffer<Rgba<u8>, Vec<u8>>, String> {
     let hwnd = HWND(binding.identity.hwnd as *mut _);
     unsafe {
         let before = read_identity(hwnd).ok_or_else(|| "target closed".to_string())?;
@@ -629,13 +660,7 @@ fn capture_with_print_window(binding: &TargetBinding) -> Result<String, String> 
         let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
             ImageBuffer::from_raw(width as u32, height as u32, rgba)
                 .ok_or_else(|| "invalid PrintWindow image buffer".to_string())?;
-        let mut bytes = Cursor::new(Vec::new());
-        img.write_to(&mut bytes, image::ImageFormat::Png)
-            .map_err(|e| e.to_string())?;
-        Ok(format!(
-            "data:image/png;base64,{}",
-            BASE64.encode(bytes.into_inner())
-        ))
+        Ok(img)
     }
 }
 
@@ -675,14 +700,31 @@ pub fn capture_window_with_log(
             ),
         }
     }
-    result.ok().map(|out| out.image)
+    result
+        .ok()
+        .and_then(|out| encode_rgba_png_data_url(&out.image).ok())
+}
+
+pub fn capture_window_rgba_non_blocking(
+    title: &str,
+) -> Result<(WindowIdentity, ImageBuffer<Rgba<u8>, Vec<u8>>), String> {
+    let out = capture_target_with_mode(title, false, None)?;
+    Ok((out.target, out.image))
+}
+
+pub fn capture_window_for_ai_with_log(
+    title: &str,
+    log: Option<&crate::logger::LogManager>,
+) -> Option<String> {
+    let out = capture_target_with_mode(title, true, log).ok()?;
+    encode_rgba_webp_for_ai(&out.image).ok()
 }
 
 pub fn capture_window_preview_with_log(
     title: &str,
     log: Option<&crate::logger::LogManager>,
 ) -> Option<String> {
-    let result = capture_target_with_mode(title, true, log);
+    let result = capture_target_with_mode(title, true, None);
     if let Some(log) = log {
         match &result {
             Ok(out) => {
@@ -692,35 +734,50 @@ pub fn capture_window_preview_with_log(
                 {
                     cache.remove(title);
                 }
-                let fallback = out.fallback_reason.as_deref().unwrap_or("none");
-                log.info(
-                    "Capture",
-                    &format!(
-                        "target_title={:?} target_hwnd={} target_pid={} target_executable={:?} target_class={:?} capture_method={} capture_hwnd={} capture_status=ready reconnect_reason=preview_snapshot fallback_reason={}",
-                        title,
-                        out.target.hwnd,
-                        out.target.pid,
-                        out.target.executable,
-                        out.target.class_name,
-                        out.method,
-                        out.target.hwnd,
-                        fallback
-                    ),
-                );
+                let should_log_ready = out.fallback_reason.is_some()
+                    || PREVIEW_READY_LOG
+                        .get_or_init(|| Mutex::new(HashMap::new()))
+                        .lock()
+                        .map(|mut cache| {
+                            let prev = cache.insert(title.to_string(), out.target.hwnd);
+                            prev != Some(out.target.hwnd)
+                        })
+                        .unwrap_or(false);
+                if should_log_ready {
+                    let fallback = out.fallback_reason.as_deref().unwrap_or("none");
+                    log.info(
+                        "Capture",
+                        &format!(
+                            "target_title={:?} target_hwnd={} target_pid={} target_executable={:?} target_class={:?} capture_method={} capture_hwnd={} capture_status=ready reconnect_reason=preview_snapshot fallback_reason={}",
+                            title,
+                            out.target.hwnd,
+                            out.target.pid,
+                            out.target.executable,
+                            out.target.class_name,
+                            out.method,
+                            out.target.hwnd,
+                            fallback
+                        ),
+                    );
+                }
             }
             Err(error) => {
+                if let Ok(mut cache) = PREVIEW_READY_LOG
+                    .get_or_init(|| Mutex::new(HashMap::new()))
+                    .lock()
+                {
+                    cache.remove(title);
+                }
+                if error == "capture_busy" {
+                    return None;
+                }
                 let should_log = PREVIEW_ERROR_LOG
                     .get_or_init(|| Mutex::new(HashMap::new()))
                     .lock()
                     .map(|mut cache| {
                         let now = Instant::now();
                         match cache.get(title) {
-                            Some((prev_err, last_at))
-                                if prev_err == error
-                                    && now.duration_since(*last_at) < Duration::from_secs(60) =>
-                            {
-                                false
-                            }
+                            Some((prev_err, _last_at)) if prev_err == error => false,
                             _ => {
                                 cache.insert(title.to_string(), (error.clone(), now));
                                 true
@@ -740,7 +797,9 @@ pub fn capture_window_preview_with_log(
             }
         }
     }
-    result.ok().map(|out| out.image)
+    result
+        .ok()
+        .and_then(|out| encode_rgba_png_data_url(&out.image).ok())
 }
 
 fn capture_target_with_mode(
@@ -761,7 +820,7 @@ fn capture_target_with_mode(
             ),
         );
     }
-    let wgc_result = (|| -> Result<String, String> {
+    let wgc_result = (|| -> Result<ImageBuffer<Rgba<u8>, Vec<u8>>, String> {
         let (sender, receiver) = mpsc::sync_channel(1);
         let settings = Settings::new(
             Window::from_raw_hwnd(target.hwnd as *mut _),

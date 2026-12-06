@@ -89,11 +89,63 @@ enum AudioCommand {
     Stop,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StateSeKind {
+    /// ウェイクワード / PTT 受付開始（上昇チャイム）
+    WakeStart,
+    /// プロンプト受理・送信開始（確定音）
+    PromptAccepted,
+    /// エラー・タイムアウト・失敗（下降音）
+    Error,
+}
+
+fn build_chime_wav(notes: &[(f32, u32)], gain: f32) -> Vec<u8> {
+    let sample_rate: u32 = 44_100;
+    let mut samples: Vec<i16> = Vec::new();
+    for &(freq, dur_ms) in notes {
+        let count = (sample_rate * dur_ms) / 1000;
+        let attack = (sample_rate * 8) / 1000;
+        let release = (sample_rate * 25) / 1000;
+        for i in 0..count {
+            let t = i as f32 / sample_rate as f32;
+            let env = if i < attack {
+                i as f32 / attack.max(1) as f32
+            } else if i + release > count {
+                (count - i) as f32 / release.max(1) as f32
+            } else {
+                1.0
+            };
+            let s = (2.0 * std::f32::consts::PI * freq * t).sin() * env * gain;
+            samples.push((s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16);
+        }
+    }
+    let data_len = (samples.len() * 2) as u32;
+    let riff_len = 36 + data_len;
+    let mut wav = Vec::with_capacity(44 + data_len as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&riff_len.to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes()); // byte rate
+    wav.extend_from_slice(&2u16.to_le_bytes()); // block align
+    wav.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    for s in samples {
+        wav.extend_from_slice(&s.to_le_bytes());
+    }
+    wav
+}
+
 pub struct TtsManager {
     client: reqwest::Client,
     tx: mpsc::UnboundedSender<AudioCommand>,
     is_speaking: Arc<AtomicBool>,
     audio_thread_state: Arc<std::sync::atomic::AtomicU8>,
+    filler_wav_cache: tokio::sync::Mutex<Option<(String, Vec<u8>)>>,
 }
 
 impl Default for TtsManager {
@@ -235,6 +287,7 @@ impl TtsManager {
             tx,
             is_speaking,
             audio_thread_state,
+            filler_wav_cache: tokio::sync::Mutex::new(None),
         }
     }
 
@@ -368,6 +421,26 @@ impl TtsManager {
         self.play_wav(wav).await
     }
 
+    /// 遅延時のつなぎフレーズをキャッシュ付きで再生する（初回のみ合成）
+    pub async fn speak_cached_filler(
+        &self,
+        text: &str,
+        settings: &TtsSettings,
+    ) -> Result<(), String> {
+        let cache_key = format!(
+            "{}:{}:{}:{}",
+            settings.tts_engine, settings.speaker_id, settings.vits2_speaker_id, text
+        );
+        if let Some((ref key, ref bytes)) = *self.filler_wav_cache.lock().await {
+            if key == &cache_key {
+                return self.play_wav(bytes.clone()).await;
+            }
+        }
+        let wav = self.synthesize(text, settings).await?;
+        *self.filler_wav_cache.lock().await = Some((cache_key, wav.clone()));
+        self.play_wav(wav).await
+    }
+
     /// 相槌（wav/nod/0.wav, 1.wav, 2.wav, 4.wav, 5.wav）をランダム再生する
     pub async fn play_random_nod(&self, root_dir: &Path) -> Result<(), NodPlaybackError> {
         validate_nod_assets(root_dir).await?;
@@ -397,6 +470,16 @@ impl TtsManager {
                 NodPlaybackError::PlaybackSuperseded => NodPlaybackError::PlaybackSuperseded,
                 _ => NodPlaybackError::AudioPlaybackFailed,
             })
+    }
+
+    /// 状態別の効果音（受付開始・送信確定・エラー）を再生する
+    pub async fn play_state_se(&self, kind: StateSeKind) -> Result<(), NodPlaybackError> {
+        let bytes = match kind {
+            StateSeKind::WakeStart => build_chime_wav(&[(659.25, 55), (987.77, 90)], 0.16),
+            StateSeKind::PromptAccepted => build_chime_wav(&[(783.99, 45), (1046.50, 70)], 0.14),
+            StateSeKind::Error => build_chime_wav(&[(392.00, 85), (293.66, 130)], 0.16),
+        };
+        self.play_wav_for_nod(bytes).await
     }
 }
 

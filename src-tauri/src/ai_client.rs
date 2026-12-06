@@ -94,12 +94,15 @@ pub struct ChatMessage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Default)]
 pub struct AiGenerateOptions {
     pub system_instruction: Option<String>,
     pub temperature: Option<f32>,
     pub max_output_tokens: Option<i32>,
     pub image_base64: Option<String>, // スクリーンショットや画像解析用
     pub thinking_budget: Option<i32>, // 思考モードトークン上限 (0 = オフ)
+    pub request_timeout_secs: Option<u64>,
+    pub max_attempts: Option<usize>,
 }
 
 /// 思考プロセスのタグ・残骸を除去するヘルパー関数
@@ -487,6 +490,8 @@ impl AiClient {
 
             let mime_type = if b64.starts_with("data:image/png") {
                 "image/png"
+            } else if b64.starts_with("data:image/webp") {
+                "image/webp"
             } else {
                 "image/jpeg"
             };
@@ -582,15 +587,18 @@ impl AiClient {
                     ),
                 );
 
-                for attempt in 0..GEMINI_MAX_ATTEMPTS {
+                let max_attempts = options.max_attempts.unwrap_or(GEMINI_MAX_ATTEMPTS).max(1);
+                for attempt in 0..max_attempts {
                     let should_retry;
-                    let res = self
+                    let mut req = self
                         .client
                         .post(&url)
                         .header("x-goog-api-key", key)
-                        .json(&body)
-                        .send()
-                        .await;
+                        .json(&body);
+                    if let Some(secs) = options.request_timeout_secs {
+                        req = req.timeout(Duration::from_secs(secs.max(1)));
+                    }
+                    let res = req.send().await;
                     match res {
                         Ok(resp) => {
                             let status_code = resp.status();
@@ -709,7 +717,7 @@ impl AiClient {
                         }
                     }
 
-                    if !should_retry || attempt + 1 >= GEMINI_MAX_ATTEMPTS {
+                    if !should_retry || attempt + 1 >= max_attempts {
                         break;
                     }
                     tokio::time::sleep(GEMINI_RETRY_DELAY * (attempt as u32 + 1)).await;
@@ -874,6 +882,7 @@ mod tests {
                     max_output_tokens: None,
                     image_base64: None,
                     thinking_budget: Some(0),
+                    ..Default::default()
                 },
             )
             .await;
@@ -924,6 +933,7 @@ mod tests {
                     max_output_tokens: None,
                     image_base64: None,
                     thinking_budget: Some(0),
+                    ..Default::default()
                 },
             )
             .await;

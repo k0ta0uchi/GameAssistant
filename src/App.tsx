@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { shouldShowMainUiForSession, useAppState } from "./hooks/useAppState";
 import { dismissStartupLoader } from "./startupLoader";
 import { Sidebar } from "./components/Layout/Sidebar";
@@ -9,8 +10,9 @@ import { MemoryModal } from "./components/Modals/MemoryModal";
 import { LoadingScreen } from "./components/Common/LoadingScreen";
 import { Toast } from "./components/Common/Toast";
 import { SetupScreen } from "./components/Common/SetupScreen";
+import { ScreenshotGalleryWindow } from "./components/Gallery/ScreenshotGalleryWindow";
 
-export function App() {
+function MainApp() {
   const {
     isConnected,
     status,
@@ -153,6 +155,9 @@ export function App() {
             ram={ram}
             onOpenSettings={() => handleOpenSettings("engines")}
             onOpenMemory={() => setIsMemoryOpen(true)}
+            onOpenScreenshots={() => {
+              void invoke("open_screenshot_gallery");
+            }}
             isConnected={isConnected}
           />
 
@@ -274,6 +279,23 @@ export function App() {
       )}
     </div>
   );
+}
+
+export function App() {
+  const win = window as unknown as {
+    __GAMEASSISTANT_VIEW__?: string;
+    __GAMEASSISTANT_GALLERY_SESSION__?: string | null;
+  };
+  const params = new URLSearchParams(window.location.search);
+  if (
+    win.__GAMEASSISTANT_VIEW__ === "gallery" ||
+    params.get("view") === "gallery"
+  ) {
+    const session =
+      win.__GAMEASSISTANT_GALLERY_SESSION__ ?? params.get("session");
+    return <ScreenshotGalleryWindow initialSession={session} />;
+  }
+  return <MainApp />;
 }
 
 export default App;

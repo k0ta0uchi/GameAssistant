@@ -163,7 +163,7 @@ impl SessionManager {
                 .to_string();
             let log_mgr = self.log_mgr.clone();
             let capture = tokio::task::spawn_blocking(move || {
-                window_capture::capture_window_with_log(&win_name, Some(&log_mgr))
+                window_capture::capture_window_for_ai_with_log(&win_name, Some(&log_mgr))
             });
             match tokio::time::timeout(INPUT_SCREEN_CAPTURE_TIMEOUT, capture).await {
                 Ok(Ok(image)) => image,
@@ -201,6 +201,7 @@ impl SessionManager {
         if crate::settings::load_settings_file(&self.root_dir).get("window") != st.get("window") {
             screen_b64 = None;
         }
+        self.save_session_screenshot_data_url(context, screen_b64.as_deref(), "commentary");
         // Auto Commentary が取得した最新フレームを Target Window カードの
         // プレビューへ即時反映する。以前は UI 側が選択時に撮った静止画のまま
         // 古くなっていたため、実況が実際に参照した画面をフロントへ通知する。
@@ -234,6 +235,8 @@ impl SessionManager {
             max_output_tokens: Some(200),
             image_base64: screen_b64,
             thinking_budget,
+            request_timeout_secs: Some(20),
+            max_attempts: Some(2),
         };
 
         if self.context_allows_ui(context) {
@@ -437,13 +440,13 @@ impl SessionManager {
                 }
             }
         }
+        self.broadcast_overlay_speech_end();
         if context
             .map(|session| self.is_current_session(session))
             .unwrap_or(true)
         {
             if let Some(handle) = app_handle {
                 let _ = handle.emit("tts_status", serde_json::json!({ "is_playing": false }));
-                self.broadcast_overlay_speech_end();
             }
         }
         if context

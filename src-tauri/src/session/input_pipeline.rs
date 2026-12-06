@@ -351,7 +351,19 @@ impl SessionManager {
                     context.session_id, context.generation, event_id, phase, action
                 ),
             );
-            let result = this.tts_mgr.play_random_nod(&this.root_dir).await;
+            let result = match action {
+                WakeWordAction::PartialWakeDetected | WakeWordAction::FinalWakeOnly => {
+                    this.tts_mgr
+                        .play_state_se(crate::tts::StateSeKind::WakeStart)
+                        .await
+                }
+                WakeWordAction::PromptDetected | WakeWordAction::PromptReceived => {
+                    this.tts_mgr
+                        .play_state_se(crate::tts::StateSeKind::PromptAccepted)
+                        .await
+                }
+                _ => this.tts_mgr.play_random_nod(&this.root_dir).await,
+            };
             let duration_ms = started.elapsed().as_millis();
             let current = this.is_current_session(&context);
             match result {
@@ -787,10 +799,31 @@ impl SessionManager {
             });
         }
 
-        let prompt = if matches!(
+        let ptt_override = result.decision.stream == "mic"
+            && self.is_ptt_engaged()
+            && matches!(
+                result.decision.action,
+                WakeWordAction::FinalSpeech | WakeWordAction::Ignored
+            );
+        if ptt_override {
+            if !self.ptt_active.load(Ordering::SeqCst) {
+                self.ptt_grace_until_ms.store(0, Ordering::SeqCst);
+            }
+            if !result.decision.should_acknowledge {
+                self.schedule_nod_ack(
+                    context,
+                    &result.event.id,
+                    "final",
+                    WakeWordAction::PromptReceived,
+                );
+            }
+        }
+
+        let prompt = if (matches!(
             result.decision.action,
             WakeWordAction::PromptDetected | WakeWordAction::PromptReceived
-        ) && result.decision.is_prompt
+        ) && result.decision.is_prompt)
+            || ptt_override
         {
             prompt
         } else {
@@ -807,6 +840,10 @@ impl SessionManager {
 
         if !asr_prompt_is_sendable(&prompt) {
             self.is_collecting_prompt.store(false, Ordering::SeqCst);
+            let tts_err = self.tts_mgr.clone();
+            tokio::spawn(async move {
+                let _ = tts_err.play_state_se(crate::tts::StateSeKind::Error).await;
+            });
             self.record_input_drop(
                 Some(context),
                 &result.event.id,

@@ -11,6 +11,7 @@ pub mod local_summary;
 pub mod logger;
 pub mod prompts;
 pub mod resource;
+pub mod screenshots;
 pub mod session;
 pub mod settings;
 pub mod summary_failure;
@@ -632,6 +633,7 @@ async fn ai_generate(
         max_output_tokens: Some(1024),
         image_base64,
         thinking_budget,
+        ..Default::default()
     };
     state
         .ai_client
@@ -693,10 +695,11 @@ async fn session_start(app: AppHandle, state: State<'_, AppState>) -> Result<(),
 }
 
 #[tauri::command]
-fn session_stop(app: AppHandle, state: State<AppState>) {
+async fn session_stop(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     state
         .session_mgr
         .stop_session_with_services(Some(&state.twitch_service), Some(app));
+    Ok(())
 }
 
 // --- ASR ウォームアップ (GUI 表示時事前ロード) ---
@@ -1363,6 +1366,153 @@ async fn gemini_list_models(
         .await
 }
 
+// --- スクリーンショットギャラリー ---
+
+pub fn open_or_focus_gallery_window(
+    app: &AppHandle,
+    folder_name: Option<&str>,
+) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("screenshot-gallery") {
+        if let Some(folder) = folder_name {
+            let _ = win.emit("screenshot-gallery-select", folder.to_string());
+        }
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
+    let session_json = match folder_name {
+        Some(folder) if !folder.trim().is_empty() => {
+            serde_json::to_string(folder).unwrap_or_else(|_| "null".to_string())
+        }
+        _ => "null".to_string(),
+    };
+    let init_script = format!(
+        "window.__GAMEASSISTANT_VIEW__ = 'gallery'; window.__GAMEASSISTANT_GALLERY_SESSION__ = {session_json};"
+    );
+
+    tauri::WebviewWindowBuilder::new(
+        app,
+        "screenshot-gallery",
+        tauri::WebviewUrl::App("index.html".into()),
+    )
+    .title("Screenshot Gallery - GameAssistant")
+    .inner_size(1120.0, 760.0)
+    .min_inner_size(800.0, 560.0)
+    .background_color(tauri::window::Color(8, 9, 10, 255))
+    .initialization_script(&init_script)
+    .build()
+    .map_err(|e| format!("Failed to open screenshot gallery window: {e}"))?;
+
+    Ok(())
+}
+
+#[tauri::command]
+fn list_screenshot_sessions(
+    state: State<'_, AppState>,
+) -> Result<Vec<screenshots::ScreenshotSessionInfo>, String> {
+    screenshots::list_sessions(&state.root_dir)
+}
+
+#[tauri::command]
+fn list_session_screenshots(
+    state: State<'_, AppState>,
+    folder_name: String,
+) -> Result<Vec<screenshots::ScreenshotItem>, String> {
+    screenshots::list_session_screenshots(&state.root_dir, &folder_name)
+}
+
+#[tauri::command]
+fn toggle_screenshot_favorite(
+    state: State<'_, AppState>,
+    folder_name: String,
+    filename: String,
+) -> Result<bool, String> {
+    screenshots::toggle_favorite(&state.root_dir, &folder_name, &filename)
+}
+
+#[tauri::command]
+fn delete_screenshot(
+    state: State<'_, AppState>,
+    folder_name: String,
+    filename: String,
+) -> Result<(), String> {
+    screenshots::delete_screenshot(&state.root_dir, &folder_name, &filename)
+}
+
+#[tauri::command]
+fn delete_screenshot_session(
+    state: State<'_, AppState>,
+    folder_name: String,
+) -> Result<(), String> {
+    screenshots::delete_session(&state.root_dir, &folder_name)
+}
+
+#[tauri::command]
+fn read_screenshot_png_base64(
+    state: State<'_, AppState>,
+    folder_name: String,
+    filename: String,
+) -> Result<String, String> {
+    screenshots::read_screenshot_png_base64(&state.root_dir, &folder_name, &filename)
+}
+
+#[tauri::command]
+fn open_screenshots_folder(
+    state: State<'_, AppState>,
+    folder_name: Option<String>,
+) -> Result<(), String> {
+    let base = state.root_dir.join("screenshots");
+    std::fs::create_dir_all(&base)
+        .map_err(|e| format!("Failed to create screenshots directory: {e}"))?;
+    let target = match folder_name {
+        Some(ref name) if !name.trim().is_empty() => {
+            if name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+                return Err("Invalid folder name".to_string());
+            }
+            let sub = base.join(name);
+            if sub.exists() {
+                sub
+            } else {
+                base
+            }
+        }
+        _ => base,
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| format!("Failed to open folder in Explorer: {e}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| format!("Failed to open folder: {e}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| format!("Failed to open folder: {e}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_screenshot_gallery(
+    app: AppHandle,
+    folder_name: Option<String>,
+) -> Result<(), String> {
+    open_or_focus_gallery_window(&app, folder_name.as_deref())
+}
+
 #[tauri::command]
 fn get_app_logs(state: State<AppState>) -> Vec<LogEntry> {
     state.log_mgr.get_logs()
@@ -1676,8 +1826,24 @@ pub fn run() {
             update_overlay_settings,
             test_overlay_speech,
             select_overlay_media_file,
+            list_screenshot_sessions,
+            list_session_screenshots,
+            toggle_screenshot_favorite,
+            delete_screenshot,
+            delete_screenshot_session,
+            read_screenshot_png_base64,
+            open_screenshots_folder,
+            open_screenshot_gallery,
         ])
         .setup(move |app| {
+            let screenshots_dir = root_dir.join("screenshots");
+            let _ = std::fs::create_dir_all(&screenshots_dir);
+            if let Err(e) = app.asset_protocol_scope().allow_directory(&screenshots_dir, true) {
+                log_mgr.warn(
+                    "System",
+                    &format!("Failed to allow screenshots dir in asset protocol scope: {e}"),
+                );
+            }
             let app_handle = app.handle().clone();
             let mig_app_handle = app_handle.clone();
             setup_migration_progress.set_listener(move |status| {

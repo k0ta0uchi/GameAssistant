@@ -135,6 +135,28 @@ export function useAppState() {
     setSelectedWindow(String(settingsState.settings.window || ""));
   }, [settingsState.settings.window, setSelectedWindow]);
 
+  useEffect(() => {
+    if (settingsState.settings.enable_discord_capture !== undefined) {
+      setEnableDiscordCapture(
+        Boolean(settingsState.settings.enable_discord_capture),
+      );
+    }
+  }, [settingsState.settings.enable_discord_capture, setEnableDiscordCapture]);
+
+  useEffect(() => {
+    if (settingsState.settings.audio_device) {
+      setSelectedDevice(String(settingsState.settings.audio_device));
+    }
+  }, [settingsState.settings.audio_device, setSelectedDevice]);
+
+  useEffect(() => {
+    if (settingsState.settings.discord_audio_device) {
+      setSelectedDiscordDevice(
+        String(settingsState.settings.discord_audio_device),
+      );
+    }
+  }, [settingsState.settings.discord_audio_device, setSelectedDiscordDevice]);
+
   // Initial full data load
   const fetchAllData = useCallback(async () => {
     const loadedSettings = await fetchSettings();

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Settings, Database } from 'lucide-react';
+import { Settings, Database, Camera } from 'lucide-react';
 import { ActionButtons } from '../Controls/ActionButtons';
 import { AudioCard } from '../Controls/AudioCard';
 import { TargetWindowCard } from '../Controls/TargetWindowCard';
@@ -40,6 +40,7 @@ interface SidebarProps {
 
   onOpenSettings: () => void;
   onOpenMemory: () => void;
+  onOpenScreenshots?: () => void;
   isConnected: boolean;
 }
 
@@ -73,6 +74,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ram,
   onOpenSettings,
   onOpenMemory,
+  onOpenScreenshots,
   isConnected,
 }) => {
   return (
@@ -135,21 +137,29 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <ResourceCard vram={vram} ram={ram} />
       </div>
 
-      {/* フッターナビゲーション (Settings / Memory) */}
-      <div className="pt-2 border-t border-[#23252a] grid grid-cols-2 gap-2">
+      {/* フッターナビゲーション (Settings / Memory / Gallery) */}
+      <div className="pt-2 border-t border-[#23252a] grid grid-cols-3 gap-1.5">
         <button
           onClick={onOpenSettings}
-          className="flex items-center justify-center gap-1.5 py-2 px-3 linear-btn-ghost text-xs font-medium"
+          className="flex items-center justify-center gap-1 py-2 px-2 linear-btn-ghost text-xs font-medium"
         >
-          <Settings className="w-3.5 h-3.5" />
+          <Settings className="w-3.5 h-3.5 shrink-0" />
           <span>Settings</span>
         </button>
         <button
           onClick={onOpenMemory}
-          className="flex items-center justify-center gap-1.5 py-2 px-3 linear-btn-ghost text-xs font-medium"
+          className="flex items-center justify-center gap-1 py-2 px-2 linear-btn-ghost text-xs font-medium"
         >
-          <Database className="w-3.5 h-3.5" />
+          <Database className="w-3.5 h-3.5 shrink-0" />
           <span>Memory</span>
+        </button>
+        <button
+          onClick={onOpenScreenshots}
+          className="flex items-center justify-center gap-1 py-2 px-2 linear-btn-ghost text-xs font-medium"
+          title="Screenshot Gallery"
+        >
+          <Camera className="w-3.5 h-3.5 shrink-0" />
+          <span>Gallery</span>
         </button>
       </div>
     </aside>

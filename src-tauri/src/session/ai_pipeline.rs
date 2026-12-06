@@ -392,7 +392,7 @@ impl SessionManager {
                 .to_string();
             let log_mgr = self.log_mgr.clone();
             let capture = tokio::task::spawn_blocking(move || {
-                window_capture::capture_window_with_log(&win_name, Some(&log_mgr))
+                window_capture::capture_window_for_ai_with_log(&win_name, Some(&log_mgr))
             });
             match tokio::time::timeout(INPUT_SCREEN_CAPTURE_TIMEOUT, capture).await {
                 Ok(Ok(image)) => image,
@@ -438,6 +438,7 @@ impl SessionManager {
         if crate::settings::load_settings_file(&self.root_dir).get("window") != st.get("window") {
             screen_b64 = None;
         }
+        self.save_session_screenshot_data_url(context, screen_b64.as_deref(), "ai_response");
         // プロンプト構築
         let full_system_instruction =
             format!("{}{}{}", system_prompt, memory_context, search_context);
@@ -460,6 +461,8 @@ impl SessionManager {
             max_output_tokens: Some(300),
             image_base64: screen_b64,
             thinking_budget,
+            request_timeout_secs: Some(20),
+            max_attempts: Some(2),
         };
 
         if context
@@ -512,12 +515,38 @@ impl SessionManager {
             }
         }
 
+        // 応答が遅い場合（3.5秒超過）のつなぎTTS再生
+        let filler_done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let filler_done_bg = filler_done.clone();
+        let filler_tts = self.tts_mgr.clone();
+        let filler_tts_cfg = tts_settings.clone();
+        let filler_session = self.clone();
+        let filler_ctx = context.cloned();
+        let filler_handle = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(3_500)).await;
+            if filler_done_bg.load(Ordering::SeqCst) {
+                return;
+            }
+            if !filler_session.context_allows_ui(filler_ctx.as_ref()) {
+                return;
+            }
+            if filler_tts.is_speaking() {
+                return;
+            }
+            let _ = filler_tts
+                .speak_cached_filler("うーん、ちょっと待ってねだわん", &filler_tts_cfg)
+                .await;
+        });
+
         // Gemini AI 推論
-        let ai_res = match self
+        let ai_res_raw = self
             .ai_client
             .generate_gemini(gemini_api_key, gemini_model, &chat_messages, &options)
-            .await
-        {
+            .await;
+        filler_done.store(true, Ordering::SeqCst);
+        filler_handle.abort();
+
+        let ai_res = match ai_res_raw {
             Ok(res) => {
                 if self.context_allows_ui(context) {
                     if let Some(handle) = app_handle {
@@ -550,6 +579,10 @@ impl SessionManager {
                     }
                 }
                 let (session_id, generation) = session_context_fields(self, context);
+                let tts_err = self.tts_mgr.clone();
+                tokio::spawn(async move {
+                    let _ = tts_err.play_state_se(crate::tts::StateSeKind::Error).await;
+                });
                 self.log_mgr.error(
                     "Gemini",
                     &format!(

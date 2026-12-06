@@ -294,6 +294,7 @@ impl SessionManager {
             max_output_tokens: Some(16384),
             image_base64: None,
             thinking_budget,
+            ..Default::default()
         };
 
         let blog_article = self

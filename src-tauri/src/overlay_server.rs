@@ -242,6 +242,7 @@ pub struct OverlayServer {
     settings: Arc<RwLock<OverlaySettings>>,
     event_tx: broadcast::Sender<String>,
     is_speaking: Arc<std::sync::atomic::AtomicBool>,
+    current_text: Arc<RwLock<Option<String>>>,
 }
 
 impl OverlayServer {
@@ -254,6 +255,7 @@ impl OverlayServer {
             settings: Arc::new(RwLock::new(saved_settings)),
             event_tx,
             is_speaking: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            current_text: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -290,6 +292,16 @@ impl OverlayServer {
     pub fn broadcast_speech_start(&self, text: String) {
         self.is_speaking
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        *self.current_text.write() = Some(text.clone());
+        let receiver_count = self.event_tx.receiver_count();
+        crate::logger::global_info(
+            "Overlay",
+            &format!(
+                "broadcast_speech_start: receivers={} chars={}",
+                receiver_count,
+                text.chars().count()
+            ),
+        );
         let msg = serde_json::json!({
             "type": "speech_start",
             "text": text,
@@ -300,6 +312,7 @@ impl OverlayServer {
     pub fn broadcast_speech_end(&self) {
         self.is_speaking
             .store(false, std::sync::atomic::Ordering::SeqCst);
+        *self.current_text.write() = None;
         let msg = serde_json::json!({
             "type": "speech_end",
         });
@@ -431,7 +444,7 @@ Content-Length: {}\r\n\r\n{}",
         let response = format!(
             "HTTP/1.1 200 OK\r\n\
 Content-Type: text/html; charset=utf-8\r\n\
-Cache-Control: no-cache\r\n\
+Cache-Control: no-store, no-cache, must-revalidate\r\n\
 Access-Control-Allow-Origin: *\r\n\
 Content-Length: {}\r\n\r\n{}",
             html.len(),
@@ -457,6 +470,7 @@ Access-Control-Allow-Origin: *\r\n\r\n";
             "type": "init",
             "settings": *self.settings.read(),
             "is_speaking": self.is_speaking.load(std::sync::atomic::Ordering::SeqCst),
+            "text": self.current_text.read().clone(),
         });
         let payload = format!("data: {}\n\n", init_msg);
         stream.write_all(payload.as_bytes()).await?;
@@ -631,8 +645,9 @@ const OVERLAY_HTML: &str = r#"<!DOCTYPE html>
     }
     #overlay-viewport {
       position: relative;
-      width: 100vw;
-      height: 100vh;
+      width: 1920px;
+      height: 1080px;
+      transform-origin: top left;
       overflow: hidden;
       pointer-events: none;
     }
@@ -724,6 +739,14 @@ const OVERLAY_HTML: &str = r#"<!DOCTYPE html>
     let isSpeaking = false;
     let hideTimer = null;
     let typeInterval = null;
+    let activeEventSource = null;
+
+    function updateViewportScale() {
+      const scale = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+      viewportEl.style.transform = 'scale(' + (scale > 0 ? scale : 1) + ')';
+    }
+    updateViewportScale();
+    window.addEventListener('resize', updateViewportScale);
 
     function applySettings(settings) {
       if (!settings) return;
@@ -920,15 +943,23 @@ const OVERLAY_HTML: &str = r#"<!DOCTYPE html>
 
     // SSE connection with auto-reconnect
     function connectEvents() {
+      if (activeEventSource) {
+        try { activeEventSource.close(); } catch (_) {}
+      }
       const es = new EventSource('/events');
+      activeEventSource = es;
       es.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
           if (data.type === 'init' || data.type === 'settings') {
             applySettings(data.settings);
             if (data.is_speaking) {
-              isSpeaking = true;
-              updateAvatarVisibility();
+              if (data.text) {
+                startSpeech(data.text);
+              } else {
+                isSpeaking = true;
+                updateAvatarVisibility();
+              }
             }
           } else if (data.type === 'speech_start') {
             startSpeech(data.text || '');
@@ -940,7 +971,9 @@ const OVERLAY_HTML: &str = r#"<!DOCTYPE html>
         }
       };
       es.onerror = () => {
-        // Browser automatically reconnects EventSource
+        if (es.readyState === EventSource.CLOSED) {
+          setTimeout(connectEvents, 2000);
+        }
       };
     }
 

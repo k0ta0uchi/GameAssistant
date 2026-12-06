@@ -114,6 +114,9 @@ pub struct SessionManager {
     /// closed, even when the in-memory ring has been cleared or remounted.
     session_started_at: Arc<Mutex<Option<chrono::DateTime<chrono::Utc>>>>,
     overlay_server: Arc<Mutex<Option<Arc<crate::overlay_server::OverlayServer>>>>,
+    pub screenshot_mgr: crate::screenshots::ScreenshotManager,
+    pub(crate) ptt_active: Arc<AtomicBool>,
+    pub(crate) ptt_grace_until_ms: Arc<AtomicU64>,
 }
 
 impl SessionManager {
@@ -147,7 +150,64 @@ impl SessionManager {
             first_asr_finalized_logged: Arc::new(AtomicBool::new(false)),
             session_started_at: Arc::new(Mutex::new(None)),
             overlay_server: Arc::new(Mutex::new(None)),
+            screenshot_mgr: crate::screenshots::ScreenshotManager::new(),
+            ptt_active: Arc::new(AtomicBool::new(false)),
+            ptt_grace_until_ms: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    pub(crate) fn is_ptt_engaged(&self) -> bool {
+        if self.ptt_active.load(Ordering::SeqCst) {
+            return true;
+        }
+        let until = self.ptt_grace_until_ms.load(Ordering::SeqCst);
+        if until == 0 {
+            return false;
+        }
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        now_ms <= until
+    }
+
+    pub(crate) fn save_session_screenshot_data_url(
+        &self,
+        context: Option<&SessionContext>,
+        data_url: Option<&str>,
+        trigger: &str,
+    ) {
+        let (Some(ctx), Some(url)) = (context, data_url) else {
+            return;
+        };
+        if !self.screenshot_mgr.is_active_for(&ctx.session_id) {
+            return;
+        }
+        let st = crate::settings::load_settings_file(&self.root_dir);
+        let max_storage_mb = st
+            .get("screenshot_max_storage_mb")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(2048);
+        let current_window = st
+            .get("window")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let mgr = self.screenshot_mgr.clone();
+        let root_dir = self.root_dir.clone();
+        let session_id = ctx.session_id.clone();
+        let data = url.to_string();
+        let trig = trigger.to_string();
+        let log = self.log_mgr.clone();
+        tokio::task::spawn_blocking(move || {
+            if !current_window.is_empty() {
+                mgr.update_window_title(&session_id, &current_window);
+            }
+            if let Err(err) = mgr.save_data_url_frame(&root_dir, &session_id, &data, &trig, max_storage_mb) {
+                log.warn("Screenshot", &format!("event screenshot save failed ({trig}): {err}"));
+            }
+        });
     }
 
     pub fn set_overlay_server(&self, overlay: Arc<crate::overlay_server::OverlayServer>) {
