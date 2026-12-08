@@ -1348,8 +1348,7 @@ impl SessionManager {
             };
         };
         let (embedding, warning) = match self
-            .asr_engine
-            .ws_client
+            .embedding_engine
             .embed_texts(std::slice::from_ref(&summary))
             .await
         {
@@ -1630,8 +1629,7 @@ impl SessionManager {
             }
         };
         let result = self
-            .asr_engine
-            .ws_client
+            .embedding_engine
             .embed_texts(std::slice::from_ref(&content))
             .await;
         let Some(vector) = result.ok().and_then(|vectors| vectors.into_iter().next()) else {
@@ -1880,8 +1878,7 @@ impl SessionManager {
 
         // §3.4.6: embed the summary; on failure keep the document vector.
         let summary_vector: Option<Vec<f32>> = match self
-            .asr_engine
-            .ws_client
+            .embedding_engine
             .embed_texts(&[summary.clone()])
             .await
         {
@@ -1998,20 +1995,15 @@ impl SessionManager {
         let Some(redacted_query) = admit_redacted_memory_text(query_text) else {
             return String::new();
         };
-        let hits = if let Ok(q_vecs) = self
-            .asr_engine
-            .ws_client
-            .embed_texts(&[redacted_query])
+        let hits = if let Ok(first_vec) = self
+            .embedding_engine
+            .embed_query(&redacted_query)
             .await
         {
-            if let Some(first_vec) = q_vecs.first() {
-                if first_vec.len() == (lance_memory::VECTOR_DIM as usize) {
-                    lance_memory::search_similar_memories(&self.root_dir, first_vec, 5)
-                        .await
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                }
+            if first_vec.len() == (lance_memory::VECTOR_DIM as usize) {
+                lance_memory::search_similar_memories(&self.root_dir, &first_vec, 5)
+                    .await
+                    .unwrap_or_default()
             } else {
                 Vec::new()
             }
@@ -2064,7 +2056,7 @@ impl SessionManager {
             self.log_mgr.info(
                 "Memory",
                 &format!(
-                    "Retrieved {} relevant semantic memories from LanceDB (GLuCoSE-base-ja)",
+                    "Retrieved {} relevant semantic memories from LanceDB (Multilingual-E5 ONNX)",
                     mem_docs.len()
                 ),
             );

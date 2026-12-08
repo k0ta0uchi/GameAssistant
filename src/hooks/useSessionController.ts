@@ -222,16 +222,16 @@ export function useSessionController(
 
   const restartWhisper = useCallback(async () => {
     try {
-      showToast("🔄 Whisper エンジンを再起動しています...", "info");
+      showToast("🔄 Cohere ASR エンジンを再読み込みしています...", "info");
       await restartWhisperApi();
       onWhisperRestarted?.();
       showToast(
-        "✅ Whisper エンジンの再起動とウォームアップが完了しました！",
+        "✅ Cohere ASR エンジンの再読み込みとウォームアップが完了しました！",
         "success",
       );
     } catch (e) {
-      console.error("Failed to restart whisper:", e);
-      showToast(`Whisper 再起動エラー: ${e}`, "warning");
+      console.error("Failed to reload Cohere ASR:", e);
+      showToast(`Cohere ASR 再読み込みエラー: ${e}`, "warning");
     }
   }, [onWhisperRestarted, showToast]);
 

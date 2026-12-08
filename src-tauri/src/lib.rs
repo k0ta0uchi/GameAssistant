@@ -2,11 +2,13 @@
 
 pub mod ai_client;
 pub mod asr;
+pub mod cohere_asr;
 pub mod audio;
 pub mod audio_input;
 pub mod bootstrap;
 pub mod credentials;
 pub mod lance_memory;
+pub mod local_embedding;
 pub mod local_summary;
 pub mod logger;
 pub mod prompts;
@@ -125,7 +127,7 @@ impl RuntimeInitializationStatus {
         vec![
             RuntimeInitializationStage {
                 id: "asr".to_string(),
-                label: "ASR / Faster-Whisper".to_string(),
+                label: "Cohere ASR (Rust ONNX)".to_string(),
                 status: "pending".to_string(),
                 progress: 0.0,
                 elapsed_ms: 0,
@@ -133,7 +135,7 @@ impl RuntimeInitializationStatus {
             },
             RuntimeInitializationStage {
                 id: "embedding".to_string(),
-                label: "GLuCoSE-base-ja".to_string(),
+                label: "Multilingual-E5 (ONNX)".to_string(),
                 status: "pending".to_string(),
                 progress: 0.0,
                 elapsed_ms: 0,
@@ -396,6 +398,23 @@ fn lance_backup(state: State<AppState>) -> Result<String, String> {
         .log_mgr
         .info("LanceDB", &format!("Created LanceDB backup: {}", res));
     Ok(res)
+}
+
+#[tauri::command]
+async fn lance_optimize(
+    state: State<'_, AppState>,
+) -> Result<lance_memory::LanceOptimizeReport, String> {
+    let report = lance_memory::optimize_lance_db(&state.root_dir, 0).await?;
+    state.log_mgr.info(
+        "LanceDB",
+        &format!(
+            "Optimized {} table(s): {:.2} MB -> {:.2} MB",
+            report.tables_optimized,
+            report.before_bytes as f64 / (1024.0 * 1024.0),
+            report.after_bytes as f64 / (1024.0 * 1024.0)
+        ),
+    );
+    Ok(report)
 }
 
 #[tauri::command]
@@ -713,17 +732,17 @@ async fn warmup_asr(app: AppHandle, state: State<'_, AppState>) -> Result<String
     }
     state.log_mgr.info(
         "ASR",
-        "Warmup requested: Preloading Faster-Whisper CUDA INT8 server into VRAM...",
+        "Warmup requested: Preloading Cohere Transcribe 2.0 Nano + Silero VAD (Rust ONNX)...",
     );
 
     match state.session_mgr.ensure_asr_ready().await {
         Ok(()) => {
             state.log_mgr.info(
                 "ASR",
-                "Faster-Whisper CUDA INT8 warmup complete! Ready for instant transcription.",
+                "Cohere Transcribe 2.0 Nano (Rust ONNX) warmup complete! Ready for instant transcription.",
             );
             emit_asr_ready(&app, &state.session_mgr);
-            Ok("Warmup completed for Faster-Whisper CUDA INT8".to_string())
+            Ok("Warmup completed for Cohere Transcribe 2.0 Nano (Rust ONNX)".to_string())
         }
         Err(error) => {
             state
@@ -737,30 +756,27 @@ async fn warmup_asr(app: AppHandle, state: State<'_, AppState>) -> Result<String
 
 #[tauri::command]
 fn get_whisper_status(state: State<AppState>) -> serde_json::Value {
-    let client = &state.session_mgr.asr_engine.ws_client;
-    serde_json::json!({"device": client.current_device.lock().clone(), "ready": client.is_ready()})
+    serde_json::json!({
+        "device": "cpu (onnx)",
+        "engine": "cohere_nano_native",
+        "ready": state.session_mgr.cohere_asr.is_ready(),
+    })
 }
 
 #[tauri::command]
 async fn restart_whisper(state: State<'_, AppState>) -> Result<String, String> {
     bootstrap::runtime_is_ready(&state.root_dir)
-        .map_err(|error| format!("Whisper restart blocked: {}", error))?;
-    let device = settings::get_whisper_device(&state.root_dir);
+        .map_err(|error| format!("ASR restart blocked: {}", error))?;
     state.log_mgr.info(
         "ASR",
-        &format!("Restarting Whisper worker requested_device={}", device),
+        "Restarting Cohere Transcribe 2.0 Nano + Silero VAD (Rust ONNX)...",
     );
-    state
-        .session_mgr
-        .asr_engine
-        .ws_client
-        .restart_with_device(Some(device))
-        .await?;
+    state.session_mgr.cohere_asr.restart().await?;
     state.log_mgr.info(
         "ASR",
-        "Whisper worker restarted and warmed up successfully.",
+        "Cohere Transcribe 2.0 Nano restarted and warmed up successfully.",
     );
-    Ok("Whisper worker restarted successfully".to_string())
+    Ok("Cohere ASR worker restarted successfully".to_string())
 }
 
 // --- モデル管理 (Models Manager) ---
@@ -811,14 +827,14 @@ fn cancel_download_model(state: State<AppState>, model_id: String) -> bool {
 #[tauri::command]
 fn get_runtime_status(state: State<AppState>) -> Result<bootstrap::RuntimeStatus, String> {
     let mut status = bootstrap::runtime_status(&state.root_dir)?;
-    status.asr_websocket_ready = state.session_mgr.asr_engine.ws_client.is_ready();
+    status.asr_websocket_ready = state.session_mgr.cohere_asr.is_ready();
     Ok(status)
 }
 
 #[tauri::command]
 fn get_setup_status(state: State<AppState>) -> Result<bootstrap::RuntimeStatus, String> {
     let mut status = bootstrap::runtime_status(&state.root_dir)?;
-    status.asr_websocket_ready = state.session_mgr.asr_engine.ws_client.is_ready();
+    status.asr_websocket_ready = state.session_mgr.cohere_asr.is_ready();
     Ok(status)
 }
 
@@ -927,190 +943,97 @@ async fn initialize_runtime(
     let started_at = chrono::Utc::now().to_rfc3339();
     let mut status = RuntimeInitializationStatus::idle();
     status.status = "running".to_string();
-    status.message = Some("ASR、GLuCoSE、memory-v2を初期化しています。".to_string());
+    status.message = Some("Cohere ASR、Embedding (ONNX)、memory-v2を並列で初期化しています。".to_string());
     status.started_at = Some(started_at);
     status.completed_at = None;
     status.error = None;
+    status.current_stage = Some("asr".to_string());
+    set_runtime_initialization_stage(&mut status, "asr", "running", 0.0, 0, None);
+    set_runtime_initialization_stage(&mut status, "embedding", "running", 0.0, 0, None);
+    set_runtime_initialization_stage(&mut status, "memory_v2", "running", 0.0, 0, None);
     publish_runtime_initialization(&app, &init_state, &status);
     state.log_mgr.info(
         "Bootstrap",
-        "Runtime initialization started from the main screen",
+        "Pure Rust ONNX runtime initialization started (parallel: ASR + Embedding + memory-v2)",
     );
 
-    // ASR and memory-v2 have independent resources, so start both lanes at
-    // once.  GLuCoSE remains deliberately downstream of ASR because the
-    // current embedding command is carried by that worker's WebSocket.
-    status.current_stage = Some("asr".to_string());
-    status.message = Some("ASR と memory-v2を並列で初期化しています。".to_string());
-    set_runtime_initialization_stage(&mut status, "asr", "running", 0.0, 0, None);
-    set_runtime_initialization_stage(&mut status, "memory_v2", "running", 0.0, 0, None);
-    publish_runtime_initialization(&app, &init_state, &status);
-
     let asr_started = Instant::now();
+    let embedding_started = Instant::now();
     let memory_started = Instant::now();
+
     let asr_session_mgr = state.session_mgr.clone();
-    let asr_task =
-        tauri::async_runtime::spawn(async move { asr_session_mgr.ensure_asr_ready().await });
+    let mut asr_task = Box::pin(tauri::async_runtime::spawn(async move {
+        asr_session_mgr.ensure_asr_ready().await
+    }));
+
+    let emb_engine = state.session_mgr.embedding_engine.clone();
+    let mut embedding_task = Box::pin(tauri::async_runtime::spawn(async move {
+        emb_engine.warmup().await?;
+        let probe = vec!["GameAssistant 起動時の埋め込み初期化確認".to_string()];
+        let vectors = emb_engine.embed_texts(&probe).await?;
+        if vectors.len() == 1 && vectors[0].len() == memory_v2::validation::EMBEDDING_DIMENSIONS {
+            Ok(())
+        } else {
+            Err(format!(
+                "Multilingual-E5 ONNX の埋め込み結果が不正です（{}件、{}次元）。",
+                vectors.len(),
+                vectors.first().map(|vector| vector.len()).unwrap_or(0)
+            ))
+        }
+    }));
+
     let memory_root = state.root_dir.clone();
-    let memory_task = tauri::async_runtime::spawn(async move {
-        // Crash recovery: replay committed MetadataPatch operations that never
-        // reached the compatibility projection before opening the repository.
+    let mut memory_task = Box::pin(tauri::async_runtime::spawn(async move {
         if let Err(error) = lance_memory::repair_metadata_projection(&memory_root).await {
             eprintln!("[LanceDB] metadata projection repair skipped: {error}");
         }
         MemoryRepository::open(memory_root).await.map(|_| ())
-    });
-    let mut asr_task = Box::pin(asr_task);
-    let mut memory_task = Box::pin(memory_task);
+    }));
+
+    let mut asr_finished = false;
+    let mut embedding_finished = false;
     let mut memory_finished = false;
+    let mut asr_error: Option<String> = None;
+    let mut embedding_error: Option<String> = None;
     let mut memory_error: Option<String> = None;
 
-    // Wait for ASR while still consuming memory-v2 completion immediately so
-    // the panel reflects whichever independent lane finishes first.
-    let asr_result = loop {
+    while !asr_finished || !embedding_finished || !memory_finished {
         tokio::select! {
-            result = &mut asr_task => {
-                break join_runtime_initialization_task(result, "ASR");
-            }
-            result = &mut memory_task, if !memory_finished => {
-                memory_finished = true;
-                match join_runtime_initialization_task(result, "memory-v2") {
+            result = &mut asr_task, if !asr_finished => {
+                asr_finished = true;
+                match join_runtime_initialization_task(result, "ASR") {
                     Ok(()) => {
-                        status.memory_v2_ready = true;
+                        status.asr_ready = true;
                         set_runtime_initialization_stage(
                             &mut status,
-                            "memory_v2",
+                            "asr",
                             "completed",
                             100.0,
-                            memory_started.elapsed().as_millis() as u64,
+                            asr_started.elapsed().as_millis() as u64,
                             None,
                         );
+                        emit_asr_ready(&app, &state.session_mgr);
                     }
                     Err(error) => {
-                        memory_error = Some(error.clone());
+                        asr_error = Some(error.clone());
                         set_runtime_initialization_stage(
                             &mut status,
-                            "memory_v2",
+                            "asr",
                             "error",
                             0.0,
-                            memory_started.elapsed().as_millis() as u64,
+                            asr_started.elapsed().as_millis() as u64,
                             Some(error.clone()),
                         );
-                        status.message = Some("memory-v2の初期化に失敗しました。".to_string());
+                        status.message = Some("Cohere ASRの初期化に失敗しました。".to_string());
                         status.error = Some(error);
                     }
                 }
                 update_runtime_initialization_progress(&mut status);
                 publish_runtime_initialization(&app, &init_state, &status);
             }
-        }
-    };
-
-    if let Err(error) = asr_result {
-        set_runtime_initialization_stage(
-            &mut status,
-            "asr",
-            "error",
-            0.0,
-            asr_started.elapsed().as_millis() as u64,
-            Some(error.clone()),
-        );
-        status.message = Some("ASRの初期化に失敗しました。".to_string());
-        status.error = Some(error.clone());
-        status.status = "error".to_string();
-        status.current_stage = Some("asr".to_string());
-        status.elapsed_ms = started.elapsed().as_millis() as u64;
-        publish_runtime_initialization(&app, &init_state, &status);
-
-        // Do not cancel a database recovery half-way through a LanceDB
-        // operation.  Let the independent lane reach its safe boundary before
-        // returning the ASR error.
-        if !memory_finished {
-            match join_runtime_initialization_task((&mut memory_task).await, "memory-v2") {
-                Ok(()) => {
-                    status.memory_v2_ready = true;
-                    set_runtime_initialization_stage(
-                        &mut status,
-                        "memory_v2",
-                        "completed",
-                        100.0,
-                        memory_started.elapsed().as_millis() as u64,
-                        None,
-                    );
-                }
-                Err(memory_failure) => {
-                    set_runtime_initialization_stage(
-                        &mut status,
-                        "memory_v2",
-                        "error",
-                        0.0,
-                        memory_started.elapsed().as_millis() as u64,
-                        Some(memory_failure),
-                    );
-                }
-            }
-            update_runtime_initialization_progress(&mut status);
-            publish_runtime_initialization(&app, &init_state, &status);
-        }
-        return Err(error);
-    }
-
-    status.asr_ready = true;
-    set_runtime_initialization_stage(
-        &mut status,
-        "asr",
-        "completed",
-        100.0,
-        asr_started.elapsed().as_millis() as u64,
-        None,
-    );
-    update_runtime_initialization_progress(&mut status);
-    status.current_stage = Some("embedding".to_string());
-    status.message = Some("ASR接続完了。GLuCoSE-base-jaを読み込んでいます。".to_string());
-    publish_runtime_initialization(&app, &init_state, &status);
-    state.log_mgr.info(
-        "Bootstrap",
-        &format!(
-            "Runtime initialization stage completed: stage=asr elapsed_ms={}",
-            status
-                .stages
-                .iter()
-                .find(|stage| stage.id == "asr")
-                .map(|stage| stage.elapsed_ms)
-                .unwrap_or(0)
-        ),
-    );
-    emit_asr_ready(&app, &state.session_mgr);
-
-    // GLuCoSE uses the already-connected ASR worker.  It runs concurrently
-    // with any memory-v2 recovery that is still in flight.
-    set_runtime_initialization_stage(&mut status, "embedding", "running", 0.0, 0, None);
-    publish_runtime_initialization(&app, &init_state, &status);
-    let embedding_started = Instant::now();
-    let probe = vec!["GameAssistant 起動時の埋め込み初期化確認".to_string()];
-    let ws_client = state.session_mgr.asr_engine.ws_client.clone();
-    let mut embedding_task = Box::pin(async move {
-        let vectors = ws_client
-            .embed_texts_with_timeout(&probe, Duration::from_secs(60))
-            .await?;
-        if vectors.len() == 1 && vectors[0].len() == memory_v2::validation::EMBEDDING_DIMENSIONS {
-            Ok(())
-        } else {
-            Err(format!(
-                "GLuCoSEの埋め込み結果が不正です（{}件、{}次元）。",
-                vectors.len(),
-                vectors.first().map(|vector| vector.len()).unwrap_or(0)
-            ))
-        }
-    });
-    let mut embedding_finished = false;
-    let mut embedding_error: Option<String> = None;
-
-    while !embedding_finished || !memory_finished {
-        tokio::select! {
             result = &mut embedding_task, if !embedding_finished => {
                 embedding_finished = true;
-                match result {
+                match join_runtime_initialization_task(result, "Embedding") {
                     Ok(()) => {
                         status.embedding_ready = true;
                         set_runtime_initialization_stage(
@@ -1132,7 +1055,7 @@ async fn initialize_runtime(
                             embedding_started.elapsed().as_millis() as u64,
                             Some(error.clone()),
                         );
-                        status.message = Some("GLuCoSEの初期化に失敗しました。".to_string());
+                        status.message = Some("Embedding (ONNX) の初期化に失敗しました。".to_string());
                         status.error = Some(error);
                     }
                 }
@@ -1173,12 +1096,14 @@ async fn initialize_runtime(
         }
     }
 
-    if let Some(error) = embedding_error.or(memory_error) {
+    if let Some(error) = asr_error.or(embedding_error).or(memory_error) {
         status.status = "error".to_string();
-        status.current_stage = if status.embedding_ready {
-            Some("memory_v2".to_string())
-        } else {
+        status.current_stage = if !status.asr_ready {
+            Some("asr".to_string())
+        } else if !status.embedding_ready {
             Some("embedding".to_string())
+        } else {
+            Some("memory_v2".to_string())
         };
         status.message = Some("ローカルエンジンの初期化に失敗しました。".to_string());
         status.error = Some(error.clone());
@@ -1190,7 +1115,7 @@ async fn initialize_runtime(
     status.progress = 100.0;
     status.status = "completed".to_string();
     status.current_stage = Some("complete".to_string());
-    status.message = Some("ASR、GLuCoSE、memory-v2の初期化が完了しました。".to_string());
+    status.message = Some("Cohere ASR、Embedding (ONNX)、memory-v2の初期化が完了しました。".to_string());
     status.error = None;
     status.elapsed_ms = started.elapsed().as_millis() as u64;
     status.completed_at = Some(chrono::Utc::now().to_rfc3339());
@@ -1217,6 +1142,7 @@ async fn initialize_runtime(
             status.stages.iter().find(|stage| stage.id == "memory_v2").map(|stage| stage.elapsed_ms).unwrap_or(0),
         ),
     );
+    spawn_startup_lance_backup(state.root_dir.clone(), state.log_mgr.clone());
     Ok(status)
 }
 
@@ -1623,6 +1549,22 @@ fn load_dotenv(root_dir: &std::path::Path) {
 fn spawn_startup_lance_backup(root_dir: PathBuf, log_mgr: Arc<LogManager>) {
     tauri::async_runtime::spawn(async move {
         let backup_root = root_dir.clone();
+        match lance_memory::optimize_lance_db(&backup_root, 0).await {
+            Ok(report) if report.tables_optimized > 0 => log_mgr.info(
+                "LanceDB",
+                &format!(
+                    "Startup optimization ({} tables): {:.2} MB -> {:.2} MB",
+                    report.tables_optimized,
+                    report.before_bytes as f64 / (1024.0 * 1024.0),
+                    report.after_bytes as f64 / (1024.0 * 1024.0)
+                ),
+            ),
+            Ok(_) => {}
+            Err(error) => log_mgr.warn(
+                "LanceDB",
+                &format!("Startup optimization skipped: {}", error),
+            ),
+        }
         let result =
             tokio::task::spawn_blocking(move || lance_memory::backup_lance_db(&backup_root)).await;
 
@@ -1644,10 +1586,7 @@ fn spawn_startup_lance_backup(root_dir: PathBuf, log_mgr: Arc<LogManager>) {
 }
 
 fn emit_asr_ready(app: &AppHandle, session_mgr: &SessionManager) {
-    // This event is intentionally guarded by the client's readiness bit.  A
-    // spawned Python child or a second probe connection is not sufficient;
-    // the client bit flips only after the exact audio WebSocket is attached.
-    if !session_mgr.asr_engine.ws_client.is_ready() {
+    if !session_mgr.cohere_asr.is_ready() {
         return;
     }
     let _ = app.emit(
@@ -1696,8 +1635,12 @@ pub fn run() {
         tts_mgr.clone(),
         log_mgr.clone(),
     ));
-    *session_mgr.asr_engine.ws_client.forced_device.lock() =
-        Some(settings::get_whisper_device(&root_dir));
+    if let Some(vad_threshold) = settings::load_settings_file(&root_dir)
+        .get("vad_threshold")
+        .and_then(|v| v.as_f64())
+    {
+        session_mgr.cohere_asr.set_vad_threshold(vad_threshold as f32);
+    }
     let model_mgr = Arc::new(ModelManager::new());
     let migration_progress = Arc::new(lance_memory::MemoryMigrationProgress::default());
     let setup_migration_progress = migration_progress.clone();
@@ -1779,6 +1722,7 @@ pub fn run() {
             memory_v2::api::memory_manager_retry_summary,
             memory_v2::api::memory_manager_process_all,
             lance_backup,
+            lance_optimize,
             lance_list_backups,
             lance_restore,
             lance_export_json,
@@ -1853,10 +1797,6 @@ pub fn run() {
             session_mgr
                 .local_summary()
                 .set_status_emitter(app_handle.clone());
-            session_mgr
-                .asr_engine
-                .ws_client
-                .set_app_handle(app_handle.clone());
 
             // 1. Rust ネイティブエンジンの起動通知ログ
             log_mgr.info(
@@ -1873,10 +1813,8 @@ pub fn run() {
             log_mgr.info("System", &format!("Project root directory: {:?}", root_dir));
 
             // Database snapshots belong to application startup, not to the
-            // Start Session button. Run the potentially large copy on a
-            // blocking worker so the window and audio controls stay
-            // responsive while it is created.
-            spawn_startup_lance_backup(root_dir.clone(), log_mgr.clone());
+            // Start Session button, and run after `initialize_runtime` finishes
+            // so LanceDB compaction/backup never contends with `memory_v2` open.
 
             // Extract embedded scripts/uv immediately, then continue long-running
             // Python/dependency/model setup in the background so the UI can poll

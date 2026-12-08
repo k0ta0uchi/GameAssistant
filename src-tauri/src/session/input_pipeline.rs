@@ -64,8 +64,8 @@ pub(crate) fn wake_word_config_from_settings(
     let requested_engine = settings
         .get("wake_word_engine")
         .and_then(|value| value.as_str())
-        .unwrap_or("whisper_vad");
-    let engine_supported = requested_engine == "whisper_vad";
+        .unwrap_or("silero_vad");
+    let engine_supported = matches!(requested_engine, "silero_vad" | "whisper_vad");
 
     let custom_wake_words = settings
         .get("custom_wake_words")
@@ -99,7 +99,9 @@ pub(crate) fn wake_word_config_from_settings(
     {
         Some("disabled") => WakeWordMode::Disabled,
         Some("all_final_speech") | Some("all") => WakeWordMode::AllFinalSpeech,
-        Some("require_wake_word") | Some("whisper_vad") => WakeWordMode::RequireWakeWord,
+        Some("require_wake_word") | Some("whisper_vad") | Some("silero_vad") => {
+            WakeWordMode::RequireWakeWord
+        }
         _ => WakeWordMode::RequireWakeWord,
     };
 

@@ -7,7 +7,6 @@ import {
   Download,
   FolderOpen,
   Loader2,
-  PackageCheck,
   Play,
   RefreshCw,
   X,
@@ -32,11 +31,8 @@ interface SetupScreenProps {
 }
 
 const DEFAULT_STEPS: Array<{ id: SetupStepId; label: string; detail: string; icon: React.ElementType }> = [
-  { id: 'python', label: 'Python runtime', detail: 'Python 3.12 を EXE と同じフォルダへ準備', icon: Download },
-  { id: 'venv', label: 'Virtual environment', detail: 'アプリ専用の venv を作成', icon: FolderOpen },
-  { id: 'packages', label: 'Python packages', detail: '固定された依存パッケージをインストール', icon: PackageCheck },
-  { id: 'scripts', label: 'Embedded scripts', detail: '音声処理スクリプトを安全に展開', icon: FolderOpen },
-  { id: 'models', label: 'Required models', detail: 'ASR / Embedding / Gemma モデルをダウンロード', icon: Download },
+  { id: 'resources', label: 'Native runtime', detail: '音声アセットとローカル LLM ランタイムを展開', icon: FolderOpen },
+  { id: 'models', label: 'Required models', detail: 'Cohere ASR / Silero VAD / Multilingual-E5 / Gemma をダウンロード', icon: Download },
 ];
 
 const MANUAL_MODEL_GUIDANCE: Array<{
@@ -47,37 +43,40 @@ const MANUAL_MODEL_GUIDANCE: Array<{
   url: string;
 }> = [
   {
-    id: 'kotoba-whisper-v2.0-faster',
-    label: 'Kotoba-Whisper v2.0 (ASR)',
-    path: './models/kotoba-whisper-v2.0-faster/',
-    files: ['model.bin', 'config.json', 'preprocessor_config.json', 'tokenizer.json', 'vocabulary.json'],
-    url: 'https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0-faster/tree/main',
-  },
-  {
-    id: 'faster-whisper-small',
-    label: 'Whisper Small (CPU Fallback ASR)',
-    path: './models/faster-whisper-small/',
-    files: ['model.bin', 'config.json', 'tokenizer.json', 'vocabulary.txt'],
-    url: 'https://huggingface.co/Systran/faster-whisper-small/tree/main',
-  },
-  {
-    id: 'GLuCoSE-base-ja',
-    label: 'GLuCoSE-base-ja (Embedding)',
-    path: './models/GLuCoSE-base-ja/',
+    id: 'cohere-transcribe-2.0-nano-onnx',
+    label: 'Cohere Transcribe 2.0 Nano (Rust ONNX ASR)',
+    path: './models/cohere-transcribe-2.0-nano-onnx/',
     files: [
-      '1_Pooling/config.json',
-      'added_tokens.json',
-      'config.json',
-      'config_sentence_transformers.json',
-      'entity_vocab.json',
-      'modules.json',
-      'pytorch_model.bin',
-      'sentence_bert_config.json',
-      'sentencepiece.bpe.model',
-      'special_tokens_map.json',
-      'tokenizer_config.json',
+      'manifest.json',
+      'model_io.json',
+      'frontend.f32',
+      'tokenizer.json',
+      'encoder/model.onnx',
+      'encoder/model.onnx.data',
+      'cache_init/model.onnx',
+      'cache_init/model.onnx.data',
+      'decoder/model.onnx',
+      'decoder/model.onnx.data',
     ],
-    url: 'https://huggingface.co/pkshatech/GLuCoSE-base-ja/tree/main',
+    url: 'https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/tree/main',
+  },
+  {
+    id: 'silero-vad',
+    label: 'Silero VAD (ONNX)',
+    path: './models/silero-vad/',
+    files: ['onnx/model.onnx'],
+    url: 'https://huggingface.co/onnx-community/silero-vad/tree/main',
+  },
+  {
+    id: 'multilingual-e5-base-onnx',
+    label: 'Multilingual-E5 Base (Rust ONNX Embedding)',
+    path: './models/multilingual-e5-base-onnx/',
+    files: [
+      'onnx/model_qint8_avx512_vnni.onnx',
+      'onnx/tokenizer.json',
+      'onnx/config.json',
+    ],
+    url: 'https://huggingface.co/intfloat/multilingual-e5-base/tree/main',
   },
   {
     id: 'gemma-3-1b-it-Q4_K_S.gguf',
@@ -232,28 +231,23 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
   const runtimeDiagnostics = [
     {
       key: 'dependency_ready',
-      label: '依存パッケージ',
-      detail: 'SentencePieceを含むPython依存関係',
-    },
-    {
-      key: 'python_import_ready',
-      label: 'Python import',
-      detail: '依存パッケージの実行時import',
+      label: 'ネイティブランタイム',
+      detail: 'Pure Rust ONNX Runtime の初期化状態',
     },
     {
       key: 'tokenizer_ready',
       label: 'Tokenizer',
-      detail: '日本語Tokenizerの初期化',
+      detail: 'Cohere ASR / Multilingual-E5 Tokenizer',
     },
     {
       key: 'embedding_ready',
       label: 'Embeddingモデル',
-      detail: 'GLuCoSE-base-jaの読み込み',
+      detail: 'Multilingual-E5 Base (ONNX) の配置',
     },
     {
       key: 'asr_websocket_ready',
-      label: 'ASR WebSocket',
-      detail: '実際に音声を送受信する接続',
+      label: 'Cohere ASR',
+      detail: 'オンデバイス音声認識エンジンの準備',
     },
   ] as const;
   const hasRuntimeDiagnostics = runtimeDiagnostics.some(
@@ -302,7 +296,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
             </div>
             <h1 id="setup-title" className="text-3xl font-semibold tracking-[-0.04em] text-white sm:text-4xl">GameAssistant を準備する</h1>
             <p id="setup-description" className="mt-3 max-w-xl text-sm leading-6 text-[#8a8f98]">
-              Python、依存パッケージ、必要なモデルを EXE と同じフォルダ内にセットアップします。
+              ローカル AI ランタイムと必要なモデルを EXE と同じフォルダ内にセットアップします。
               一度完了すれば、次回からすぐに起動できます。
             </p>
           </div>
@@ -482,7 +476,7 @@ export const SetupScreen: React.FC<SetupScreenProps> = ({
                 <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#62666d]">What happens next</p>
                 <h2 className="mt-1 text-lg font-semibold text-white">ローカル環境を構築</h2>
               </div>
-              <span className="font-mono text-[10px] text-[#62666d]">./models · ./venv</span>
+              <span className="font-mono text-[10px] text-[#62666d]">./models</span>
             </div>
             <div className="divide-y divide-[#23252a] overflow-hidden rounded-xl border border-[#23252a] bg-[#0f1011]">
               {DEFAULT_STEPS.map(({ id, label, detail, icon: Icon }) => {

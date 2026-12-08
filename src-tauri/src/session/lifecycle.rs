@@ -189,7 +189,7 @@ impl SessionManager {
         self.is_active.store(false, Ordering::SeqCst);
         self.auto_commentary_active.store(false, Ordering::SeqCst);
         self.audio_input_mgr.stop();
-        self.asr_engine.ws_client.reset_audio();
+        self.cohere_asr.reset_audio();
         self.asr_engine.reset_wake_word_on_stop();
         self.is_collecting_prompt.store(false, Ordering::SeqCst);
         self.session_generation.fetch_add(1, Ordering::SeqCst);
@@ -224,7 +224,7 @@ impl SessionManager {
             if !wake_engine_supported {
                 self.log_mgr.warn(
                     "ASR",
-                    "wake_word_engine is not implemented; using whisper_vad for this session",
+                    "wake_word_engine is not implemented; using silero_vad for this session",
                 );
             }
             self.log_mgr.info(
@@ -238,7 +238,7 @@ impl SessionManager {
     }
 
     pub async fn ensure_asr_ready(&self) -> Result<(), String> {
-        self.asr_engine.ws_client.warmup().await
+        self.cohere_asr.warmup().await
     }
 
     pub fn start_session_with_services(
@@ -287,19 +287,16 @@ impl SessionManager {
         let settings = crate::settings::load_settings_file(&self.root_dir);
         let (wake_word_config, wake_engine_supported) = wake_word_config_from_settings(&settings);
         self.asr_engine.configure_wake_word(wake_word_config);
-        if let Some(ref handle) = app_handle {
-            self.asr_engine.ws_client.set_app_handle(handle.clone());
-        }
         if !wake_engine_supported {
             self.log_mgr.warn(
                 "ASR",
-                "wake_word_engine is not implemented; using whisper_vad for this session",
+                "wake_word_engine is not implemented; using silero_vad for this session",
             );
             if let Some(ref handle) = app_handle {
                 let _ = handle.emit(
                     "toast_notice",
                     serde_json::json!({
-                        "message": "⚠️ 選択されたWake Wordエンジンは未実装のため、Whisper VADを使用します。",
+                        "message": "⚠️ 選択されたWake Wordエンジンは未実装のため、Silero VADを使用します。",
                         "type": "warning"
                     }),
                 );
@@ -751,7 +748,10 @@ impl SessionManager {
         let log_mgr_callback = self.log_mgr.clone();
         let callback_context = session_context.clone();
 
-        if let Err(e) = self.asr_engine.ws_client.start(
+        if let Some(vad_threshold) = settings.get("vad_threshold").and_then(|v| v.as_f64()) {
+            self.cohere_asr.set_vad_threshold(vad_threshold as f32);
+        }
+        let on_asr_result: Arc<dyn Fn(String, String, bool, Option<f64>) + Send + Sync> = Arc::new(
             move |stream: String, text: String, is_final: bool, latency_ms: Option<f64>| {
                 let session_cl = session_for_callback.clone();
                 let app_cl = app_for_callback.clone();
@@ -854,20 +854,22 @@ impl SessionManager {
                     }
                 });
             },
-        ) {
-            self.log_mgr.error(
-                "ASR",
-                &format!("Failed to start Faster-Whisper GPU worker: {}", e),
-            );
-        }
+        );
 
-        // マイク音声ストリーム開始 -> GPU WebSocket へサンプルを即座にパイプ
-        let ws_for_mic = self.asr_engine.ws_client.clone();
+        self.log_mgr.info(
+            "ASR",
+            "Starting Cohere Transcribe 2.0 Nano (Pure Rust ONNX + Silero VAD)...",
+        );
+        let cb_cohere = on_asr_result.clone();
+        self.cohere_asr.start(move |s, t, f, l| cb_cohere(s, t, f, l));
+
+        // マイク音声ストリーム開始 -> Cohere ASR へサンプルを即座にパイプ
+        let cohere_for_mic = self.cohere_asr.clone();
         let _ = self.audio_input_mgr.start_mic_stream(
             Some(audio_device),
             app_handle.clone(),
             Some(Arc::new(move |samples: Vec<f32>| {
-                ws_for_mic.send_audio("mic", &samples);
+                cohere_for_mic.send_audio("mic", &samples);
             })),
         );
 
@@ -882,13 +884,13 @@ impl SessionManager {
                 .and_then(|v| v.as_str())
                 .unwrap_or("Default")
                 .to_string();
-            let ws_for_discord = self.asr_engine.ws_client.clone();
+            let cohere_for_discord = self.cohere_asr.clone();
 
             let _ = self.audio_input_mgr.start_discord_stream(
                 Some(discord_device),
                 app_handle.clone(),
                 Some(Arc::new(move |samples: Vec<f32>| {
-                    ws_for_discord.send_audio("discord", &samples);
+                    cohere_for_discord.send_audio("discord", &samples);
                 })),
             );
         }
@@ -1076,6 +1078,28 @@ impl SessionManager {
         let stopped_context = self.stop_session_internal();
         if let Some(twitch) = twitch_service {
             twitch.disconnect();
+        }
+        {
+            let opt_root = self.root_dir.clone();
+            let opt_log = self.log_mgr.clone();
+            tauri::async_runtime::spawn(async move {
+                match crate::lance_memory::optimize_lance_db(&opt_root, 1).await {
+                    Ok(report) if report.tables_optimized > 0 => opt_log.info(
+                        "LanceDB",
+                        &format!(
+                            "Post-session optimization ({} tables): {:.2} MB -> {:.2} MB",
+                            report.tables_optimized,
+                            report.before_bytes as f64 / (1024.0 * 1024.0),
+                            report.after_bytes as f64 / (1024.0 * 1024.0)
+                        ),
+                    ),
+                    Ok(_) => {}
+                    Err(e) => opt_log.warn(
+                        "LanceDB",
+                        &format!("Post-session optimization skipped: {e}"),
+                    ),
+                }
+            });
         }
 
         let st = crate::settings::load_settings_file(&self.root_dir);

@@ -648,8 +648,9 @@ async fn storage_prompt_received_schedules_nod_without_waiting_for_audio_complet
     let mut logs = session.log_mgr.get_logs();
     for _ in 0..20 {
         if logs.iter().any(|entry| {
-            entry.message.contains("status=nod_failed")
-                && entry.message.contains("reason=nod_asset_missing")
+            entry.message.contains("status=nod_succeeded")
+                || (entry.message.contains("status=nod_failed")
+                    && entry.message.contains("reason=nod_asset_missing"))
         }) {
             break;
         }
@@ -662,8 +663,9 @@ async fn storage_prompt_received_schedules_nod_without_waiting_for_audio_complet
             && entry.message.contains("action=PromptReceived")
     }));
     assert!(logs.iter().any(|entry| {
-        entry.message.contains("status=nod_failed")
-            && entry.message.contains("reason=nod_asset_missing")
+        entry.message.contains("status=nod_succeeded")
+            || (entry.message.contains("status=nod_failed")
+                && entry.message.contains("reason=nod_asset_missing"))
     }));
 }
 

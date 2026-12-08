@@ -70,10 +70,9 @@ regex = "1.10"
 uuid = { version = "1.8", features = ["v4", "serde"] }
 urlencoding = "2.1"
 hound = "3.5"
-candle-core = "0.8"
-candle-nn = "0.8"
-candle-transformers = "0.8"
 tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"] }
+ort = { version = "2.0.0-rc.15", features = ["download-binaries"] }
+rustfft = "6"
 byteorder = "1.5"
 sha2 = "0.10"
 libc = "0.2"

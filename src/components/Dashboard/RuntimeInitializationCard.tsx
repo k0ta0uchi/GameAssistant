@@ -27,12 +27,12 @@ const STAGE_DETAILS: Record<
   { label: string; detail: string }
 > = {
   asr: {
-    label: "ASR / Faster-Whisper",
-    detail: "音声 WebSocket と Whisper モデル",
+    label: "Cohere ASR (Rust ONNX)",
+    detail: "Cohere Transcribe 2.0 Nano + Silero VAD",
   },
   embedding: {
-    label: "GLuCoSE-base-ja",
-    detail: "日本語埋め込みモデルと実ベクトル生成",
+    label: "Multilingual-E5 (ONNX)",
+    detail: "日本語埋め込みモデル (768次元) と実ベクトル生成",
   },
   memory_v2: {
     label: "memory-v2",

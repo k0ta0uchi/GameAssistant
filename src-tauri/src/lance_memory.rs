@@ -3616,6 +3616,93 @@ fn copy_dir_all(src: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 /// LanceDB のタイムスタンプ付きスナップショットバックアップ作成（世代管理: 5世代保持）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LanceOptimizeReport {
+    pub before_bytes: u64,
+    pub after_bytes: u64,
+    pub tables_optimized: usize,
+}
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if let Ok(meta) = std::fs::symlink_metadata(&p) {
+            if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            } else if meta.is_dir() {
+                total = total.saturating_add(dir_size_bytes(&p));
+            }
+        }
+    }
+    total
+}
+
+/// LanceDB 全テーブルのフラグメント統合 (Compact) と旧バージョン削除 (Prune) を実行し、
+/// 肥大化した過去バージョンファイルを解放する。
+pub async fn optimize_lance_db(
+    root_dir: &Path,
+    min_age_minutes: i64,
+) -> Result<LanceOptimizeReport, String> {
+    validate_root_dir(root_dir)?;
+    let db_path = root_dir.join(LANCE_DB_DIR);
+    validate_path_inside_root(root_dir, &db_path, "LanceDB directory")?;
+    if !db_path.exists() {
+        return Ok(LanceOptimizeReport {
+            before_bytes: 0,
+            after_bytes: 0,
+            tables_optimized: 0,
+        });
+    }
+
+    let before_bytes = dir_size_bytes(&db_path);
+    let db = lancedb::connect(db_path.to_string_lossy().as_ref())
+        .execute()
+        .await
+        .map_err(|e| format!("Failed to connect to LanceDB for optimization: {e}"))?;
+    let table_names = db
+        .table_names()
+        .execute()
+        .await
+        .map_err(|e| format!("Failed to list LanceDB tables: {e}"))?;
+
+    let mut tables_optimized = 0usize;
+    let older_than = Some(chrono::Duration::minutes(min_age_minutes.max(0)));
+    for name in table_names {
+        let table = db
+            .open_table(&name)
+            .execute()
+            .await
+            .map_err(|e| format!("Failed to open LanceDB table '{name}': {e}"))?;
+        table
+            .optimize(lancedb::table::OptimizeAction::Compact {
+                options: Default::default(),
+                remap_options: None,
+            })
+            .await
+            .map_err(|e| format!("Failed to compact LanceDB table '{name}': {e}"))?;
+        table
+            .optimize(lancedb::table::OptimizeAction::Prune {
+                older_than,
+                delete_unverified: Some(true),
+                error_if_tagged_old_versions: Some(false),
+            })
+            .await
+            .map_err(|e| format!("Failed to prune LanceDB table '{name}': {e}"))?;
+        tables_optimized += 1;
+    }
+
+    let after_bytes = dir_size_bytes(&db_path);
+    Ok(LanceOptimizeReport {
+        before_bytes,
+        after_bytes,
+        tables_optimized,
+    })
+}
+
 pub fn backup_lance_db(root_dir: &Path) -> Result<String, String> {
     validate_root_dir(root_dir)?;
     let db_src = root_dir.join(LANCE_DB_DIR);

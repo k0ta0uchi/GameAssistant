@@ -162,20 +162,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const timer = setInterval(() => void refreshWhisperStatus(), 1000);
     return () => clearInterval(timer);
   }, [isOpen]);
-  const switchWhisper = async (device: "cpu" | "cuda") => {
+  const reloadAsrEngine = async () => {
     if (switchBusy.current) return;
     switchBusy.current = true;
     setSwitching(true);
-    setSwitchMessage(`Switching to ${device === "cpu" ? "CPU" : "GPU"}...`);
+    setSwitchMessage("Reloading Cohere ASR (Rust ONNX)...");
     try {
-      await onUpdateSetting("whisper_device", device, { throwOnError: true });
-      setSwitchMessage("Restarting / Warming up...");
       await invoke("restart_whisper");
       await refreshWhisperStatus();
       setSwitchMessage("Warmup complete");
     } catch (error) {
       await refreshWhisperStatus();
-      setSwitchMessage(`Switch failed: ${String(error)} — 再試行できます`);
+      setSwitchMessage(`Reload failed: ${String(error)} — 再試行できます`);
     } finally {
       switchBusy.current = false;
       setSwitching(false);
@@ -765,32 +763,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               )}
 
-              {/* ASR Engine */}
-              <div className="flex flex-col gap-1.5">
-                <label className="text-[#8a8f98] font-medium">
-                  ASR Engine (Whisper Model)
-                </label>
-                <select
-                  value={String(settings.asr_engine || "kotoba")}
-                  onChange={(e) =>
-                    onUpdateSetting("asr_engine", e.target.value)
-                  }
-                  className="linear-input py-1.5 px-2 bg-[#0f1011] text-[#d0d6e0]"
-                >
-                  <option
-                    value="kotoba"
-                    className="bg-[#161718] text-[#d0d6e0]"
+              {/* ASR Engine (Pure Rust ONNX) */}
+              <div className="p-2.5 rounded-[6px] bg-[#08090a] border border-[#23252a]">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-white font-medium">
+                      ASR Engine (Cohere Transcribe 2.0 Nano)
+                    </div>
+                    <div className="text-[11px] text-[#8a8f98] mt-0.5">
+                      Pure Rust ONNX (CPU / 0MB VRAM) + Silero VAD
+                    </div>
+                  </div>
+                  <button
+                    aria-label="Reload Cohere ASR"
+                    className="linear-btn-ghost px-3 py-1 text-xs"
+                    disabled={switching}
+                    onClick={() => void reloadAsrEngine()}
                   >
-                    Kotoba-Whisper-v2.0-faster (High Precision Japanese ASR)
-                  </option>
-                </select>
+                    {switching ? "Loading..." : "再読込 / ウォームアップ"}
+                  </button>
+                </div>
+                <p role="status" className="text-[11px] text-[#8a8f98] mt-2">
+                  Status: {workerStatus?.ready ? "Pure Rust ONNX Ready" : "Unavailable / Warming up"}
+                  {switchMessage && <span className="block">{switchMessage}</span>}
+                </p>
               </div>
 
-              {/* Preload Whisper on Startup Option */}
+              {/* Preload ASR on Startup Option */}
               <div className="flex items-center justify-between p-2.5 rounded-[6px] bg-[#161718] border border-[#23252a]">
                 <div className="flex flex-col gap-0.5">
                   <span className="text-xs text-white font-medium">
-                    起動時にWhisperモデルを事前ロード (高速ウォームアップ)
+                    起動時に Cohere ASR モデルを事前ロード (高速ウォームアップ)
                   </span>
                   <span className="text-[10px] text-[#8a8f98]">
                     GUI起動直後にバックグラウンドで重みをロードし、最初の発話からゼロ遅延で認識
@@ -809,45 +812,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 />
               </div>
 
-              <div className="p-2.5 rounded-[6px] bg-[#08090a] border border-[#23252a]">
-                <div className="text-white font-medium">Whisper 実行モード</div>
-                <div className="flex gap-2 mt-2">
-                  {(["cuda", "cpu"] as const).map(device => (
-                    <button key={device} aria-label={`Whisper ${device === "cuda" ? "GPU" : "CPU"}`}
-                      aria-pressed={(settings.whisper_device === "cpu" ? "cpu" : "cuda") === device}
-                      className={(settings.whisper_device === "cpu" ? "cpu" : "cuda") === device ? "linear-btn-primary px-3 py-1" : "linear-btn-ghost px-3 py-1"}
-                      disabled={switching}
-                      onClick={() => switchWhisper(device)}>
-                      {device === "cuda" ? "GPU" : "CPU"}
-                    </button>
-                  ))}
-                </div>
-                <p role="status" className="text-[11px] text-[#8a8f98] mt-2">
-                  Selected: {settings.whisper_device === "cpu" ? "CPU" : "GPU"} / Running: {workerStatus?.ready ? (workerStatus.device === "cpu" ? `CPU${settings.whisper_device !== "cpu" ? " (Fallback)" : ""} Ready` : "GPU Ready") : "Unavailable / Warming up"}
-                  {switchMessage && <span className="block">{switchMessage}</span>}
-                </p>
-              </div>
-
-              <label className="flex items-center justify-between p-2.5 rounded-[6px] bg-[#08090a] border border-[#23252a] cursor-pointer">
-                <div>
-                  <div className="text-white font-medium">
-                    Auto-Restart Slow Whisper (遅延自動検知＆再起動)
-                  </div>
-                  <div className="text-[11px] text-[#62666d]">
-                    VRAM 蓄積による Whisper の推論遅延（&gt;
-                    2.5秒）を検知した際、GPU ワーカーを自動再起動して VRAM
-                    と速度を回復します（手動/自動切り替え可能）
-                  </div>
+              {/* Silero VAD Sensitivity */}
+              <div className="flex flex-col gap-1.5 p-2.5 rounded-[6px] bg-[#08090a] border border-[#23252a]">
+                <div className="flex items-center justify-between">
+                  <label className="text-white font-medium">
+                    Silero VAD 音声検出感度 (Threshold)
+                  </label>
+                  <span className="font-mono text-xs text-[#e4f222]">
+                    {Number(settings.vad_threshold ?? 0.5).toFixed(2)}
+                  </span>
                 </div>
                 <input
-                  type="checkbox"
-                  checked={settings.auto_restart_whisper !== false}
+                  type="range"
+                  aria-label="Silero VAD Threshold"
+                  min={0.1}
+                  max={0.95}
+                  step={0.05}
+                  value={Number(settings.vad_threshold ?? 0.5)}
                   onChange={(e) =>
-                    onUpdateSetting("auto_restart_whisper", e.target.checked)
+                    onUpdateSetting("vad_threshold", parseFloat(e.target.value))
                   }
-                  className="w-4 h-4 rounded accent-[#e4f222]"
+                  className="w-full accent-[#e4f222] cursor-pointer"
                 />
-              </label>
+                <span className="text-[10px] text-[#8a8f98]">
+                  低いほど小さな声も拾い、高いほどゲーム音や環境ノイズを強力に抑制します（推奨: 0.50）
+                </span>
+              </div>
 
               {/* Wake Word Engine */}
               <div className="flex flex-col gap-1.5">
@@ -855,29 +845,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   Wake Word Engine
                 </label>
                 <select
-                  value="whisper_vad"
+                  value="silero_vad"
                   onChange={(e) =>
                     onUpdateSetting("wake_word_engine", e.target.value)
                   }
                   className="linear-input py-1.5 px-2 bg-[#0f1011] text-[#d0d6e0]"
                 >
                   <option
-                    value="whisper_vad"
+                    value="silero_vad"
                     className="bg-[#161718] text-[#d0d6e0]"
                   >
-                    Whisper VAD (無音検出)
+                    Silero VAD (ニューラル音声区間検出)
                   </option>
                 </select>
-                <span className="text-[10px] text-[#62666d]">
-                  openWakeWordは現在未実装のため、Whisper VADを使用します。
-                </span>
               </div>
 
-              {/* Whisper VAD Wake Words 設定 (カンマ区切り編集) */}
+              {/* Wake Words 設定 (カンマ区切り編集) */}
               <div className="flex flex-col gap-1.5 bg-[#0f1011] p-3 rounded-[6px] border border-[#23252a]">
                 <div className="flex items-center justify-between">
                   <label className="text-[#8a8f98] font-medium">
-                    Whisper VAD Wake Words (カンマ区切り)
+                    Wake Words (カンマ区切り)
                   </label>
                   <span className="text-[10px] text-[#525866]">
                     複数単語指定可能
@@ -896,8 +883,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="linear-input py-1.5 px-2 bg-[#161718] text-[#d0d6e0] font-mono text-[11px] border border-[#2a2e37] focus:border-[#e4f222]"
                 />
                 <span className="text-[10px] text-[#62666d]">
-                  Whisper VADモードで呼びかけとして検知する単語をカンマ（,
-                  または 、）区切りで追加・編集できます。
+                  呼びかけとして検知する単語をカンマ（, または 、）区切りで追加・編集できます。
                 </span>
               </div>
 

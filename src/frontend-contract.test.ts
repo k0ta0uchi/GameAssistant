@@ -1689,7 +1689,7 @@ const findButton = (
           ...pendingSetup(true),
           status: "error",
           error: "Failed to download 5 file(s): README.md",
-          required_models_missing: ["kotoba-whisper-v2.0-faster"],
+          required_models_missing: ["cohere-transcribe-2.0-nano-onnx"],
         },
         progress: null,
         running: false,
@@ -1710,12 +1710,12 @@ const findButton = (
   assert.match(host.textContent || "", /公式リポジトリ/);
   assert.match(
     host.textContent || "",
-    /models[\\/]kotoba-whisper-v2\.0-faster/,
+    /models[\\/]cohere-transcribe-2\.0-nano-onnx/,
   );
   assert.match(host.textContent || "", /\.gameassistant-install\.json/);
   assert.ok(
     host.querySelector(
-      'a[href="https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0-faster/tree/main"]',
+      'a[href="https://huggingface.co/melser/cohere-transcribe-2.0-nano-onnx/tree/main"]',
     ),
   );
   await act(async () => root.unmount());
@@ -3193,19 +3193,19 @@ for (const [reason, expectedLabel, retryable] of [
       onUpdateSetting: async (key: string, value: unknown) => { updates.push([key, value]); },
     } as any));
   });
-  const gpu = renderer.root.findAllByType("button").find(n => n.props["aria-label"] === "Whisper GPU");
-  const cpu = renderer.root.findAllByType("button").find(n => n.props["aria-label"] === "Whisper CPU");
-  assert.ok(gpu && cpu, "Whisper GPU/CPU controls must render in Engines");
+  const reloadBtn = renderer.root.findAllByType("button").find(n => n.props["aria-label"] === "Reload Cohere ASR");
+  const vadSlider = renderer.root.findAllByType("input").find(n => n.props["aria-label"] === "Silero VAD Threshold");
+  assert.ok(reloadBtn && vadSlider, "Cohere ASR reload button and Silero VAD slider must render in Engines");
   const text = JSON.stringify(renderer.toJSON());
-  for (const label of ["ASR Engine (Whisper Model)", "Auto-Restart Slow Whisper", "起動時にWhisperモデルを事前ロード"]) {
+  for (const label of ["ASR Engine (Cohere Transcribe 2.0 Nano)", "Silero VAD 音声検出感度", "起動時に Cohere ASR モデルを事前ロード"]) {
     assert.ok(text.includes(label), `${label} must be grouped in Engines`);
   }
   assert.equal(text.includes("Preallocate VRAM"), false, "Preallocate VRAM must not render in Engines");
   assert.equal(text.includes("Enable Auto Commentary"), false);
-  assert.equal(cpu!.props["aria-pressed"], true);
-  await act(async () => { await gpu!.props.onClick(); });
-  assert.deepEqual(updates, [["whisper_device", "cuda"]]);
-  assert.ok(harness.invocations.some(c => c.command === "restart_whisper"), "Device click must await restart/warmup");
+  await act(async () => { await reloadBtn!.props.onClick(); });
+  assert.ok(harness.invocations.some(c => c.command === "restart_whisper"), "Reload click must await restart/warmup");
+  await act(async () => { vadSlider!.props.onChange({ target: { value: "0.65" } }); });
+  assert.deepEqual(updates, [["vad_threshold", 0.65]]);
   renderer.unmount();
   await settleEffects();
 }
@@ -3217,12 +3217,10 @@ for (const [reason, expectedLabel, retryable] of [
   const original = harness.invoke.bind(harness);
   let finish!: () => void;
   const warmup = new Promise<void>(resolve => { finish = resolve; });
-  let saved = false;
   let restarts = 0;
   harness.invoke = async (command, args) => {
-    if (command === "get_whisper_status") return {device: "cpu", ready: true};
+    if (command === "get_whisper_status") return {device: "cpu (onnx)", ready: true};
     if (command === "restart_whisper") {
-      assert.ok(saved, "Save must complete before restart");
       restarts++;
       if (restarts > 1) throw new Error("warmup failed");
       await warmup;
@@ -3233,11 +3231,11 @@ for (const [reason, expectedLabel, retryable] of [
   let renderer!: ReactTestRenderer;
   await act(async () => {
     renderer = create(React.createElement(SettingsModal, {isOpen: true, onClose: () => {}, initialTab: "engines",
-      settings: {whisper_device: "cuda"}, discordDevices: [],
-      onUpdateSetting: async () => { await Promise.resolve(); saved = true; },
+      settings: {}, discordDevices: [],
+      onUpdateSetting: async () => { await Promise.resolve(); },
     } as any));
   });
-  const button = () => renderer.root.findAllByType("button").find(n => n.props["aria-label"] === "Whisper CPU")!;
+  const button = () => renderer.root.findAllByType("button").find(n => n.props["aria-label"] === "Reload Cohere ASR")!;
   let pending!: Promise<void>;
   await act(async () => { pending = button().props.onClick(); await Promise.resolve(); });
   assert.equal(button().props.disabled, true);
@@ -3245,7 +3243,7 @@ for (const [reason, expectedLabel, retryable] of [
   assert.equal(restarts, 1);
   await act(async () => { finish(); await pending; });
   assert.equal(button().props.disabled, false);
-  assert.ok(JSON.stringify(renderer.toJSON()).includes("Fallback"));
+  assert.ok(JSON.stringify(renderer.toJSON()).includes("Pure Rust ONNX Ready"));
   await act(async () => { await button().props.onClick(); });
   assert.ok(JSON.stringify(renderer.toJSON()).includes("warmup failed"));
   assert.equal(button().props.disabled, false);

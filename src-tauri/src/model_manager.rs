@@ -35,6 +35,8 @@ pub struct ModelDef {
     pub expected_size_bytes: Option<u64>,
     #[serde(default)]
     pub expected_sha256: Option<String>,
+    #[serde(default)]
+    pub download_files_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,72 +87,67 @@ struct InstallManifestFile {
 pub fn get_defined_models() -> Vec<ModelDef> {
     vec![
         ModelDef {
-            id: "kotoba-whisper-v2.0-faster".to_string(),
-            name: "Kotoba-Whisper v2.0 (CUDA INT8)".to_string(),
+            id: "cohere-transcribe-2.0-nano-onnx".to_string(),
+            name: "Cohere Transcribe 2.0 Nano (Rust ONNX)".to_string(),
             description:
-                "日本語特化の超高速・高精度リアルタイム音声認識モデル (Faster-Whisper CTranslate2)"
+                "超高速・高精度 Pure Rust ONNX リアルタイム音声認識モデル (4-bit量子化 / CPU 0MB VRAM)"
                     .to_string(),
-            hf_repo: "kotoba-tech/kotoba-whisper-v2.0-faster".to_string(),
+            hf_repo: "melser/cohere-transcribe-2.0-nano-onnx".to_string(),
             category: "ASR".to_string(),
             required: true,
-            estimated_size_bytes: 1_515_000_000,
+            estimated_size_bytes: 458_000_000,
             check_files: vec![
-                "model.bin".to_string(),
-                "config.json".to_string(),
-                "preprocessor_config.json".to_string(),
+                "manifest.json".to_string(),
+                "model_io.json".to_string(),
+                "frontend.f32".to_string(),
                 "tokenizer.json".to_string(),
-                "vocabulary.json".to_string(),
+                "encoder/model.onnx".to_string(),
+                "encoder/model.onnx.data".to_string(),
+                "cache_init/model.onnx".to_string(),
+                "cache_init/model.onnx.data".to_string(),
+                "decoder/model.onnx".to_string(),
+                "decoder/model.onnx.data".to_string(),
             ],
             download_url: None,
             expected_size_bytes: None,
             expected_sha256: None,
+            download_files_only: true,
         },
         ModelDef {
-            id: "faster-whisper-small".to_string(),
-            name: "Whisper Small (CPU Fallback)".to_string(),
+            id: "silero-vad".to_string(),
+            name: "Silero VAD (ONNX)".to_string(),
             description:
-                "ゲーム起動中・VRAM枯渇時のCPU高速フォールバック用音声認識モデル (約5倍高速・約480MB)"
+                "高精度ニューラル音声区間検出 (VAD) モデル・ゲーム音や環境音下での誤検出を抑制"
                     .to_string(),
-            hf_repo: "Systran/faster-whisper-small".to_string(),
-            category: "ASR".to_string(),
+            hf_repo: "onnx-community/silero-vad".to_string(),
+            category: "VAD".to_string(),
             required: true,
-            estimated_size_bytes: 488_000_000,
-            check_files: vec![
-                "model.bin".to_string(),
-                "config.json".to_string(),
-                "tokenizer.json".to_string(),
-                "vocabulary.txt".to_string(),
-            ],
+            estimated_size_bytes: 2_243_022,
+            check_files: vec!["onnx/model.onnx".to_string()],
             download_url: None,
             expected_size_bytes: None,
             expected_sha256: None,
+            download_files_only: true,
         },
         ModelDef {
-            id: "GLuCoSE-base-ja".to_string(),
-            name: "GLuCoSE-base-ja (Embedding)".to_string(),
+            id: "multilingual-e5-base-onnx".to_string(),
+            name: "Multilingual-E5 Base (Rust ONNX)".to_string(),
             description:
-                "日本語セマンティック長期記憶・ベクトル検索用の高精度埋め込みモデル (768次元)"
+                "日本語セマンティック長期記憶・ベクトル検索用のローカル ONNX 埋め込みモデル (768次元)"
                     .to_string(),
-            hf_repo: "pkshatech/GLuCoSE-base-ja".to_string(),
+            hf_repo: "intfloat/multilingual-e5-base".to_string(),
             category: "Embedding".to_string(),
             required: true,
-            estimated_size_bytes: 535_000_000,
+            estimated_size_bytes: 295_800_000,
             check_files: vec![
-                "1_Pooling/config.json".to_string(),
-                "added_tokens.json".to_string(),
-                "config_sentence_transformers.json".to_string(),
-                "entity_vocab.json".to_string(),
-                "modules.json".to_string(),
-                "pytorch_model.bin".to_string(),
-                "config.json".to_string(),
-                "sentence_bert_config.json".to_string(),
-                "sentencepiece.bpe.model".to_string(),
-                "special_tokens_map.json".to_string(),
-                "tokenizer_config.json".to_string(),
+                "onnx/model_qint8_avx512_vnni.onnx".to_string(),
+                "onnx/tokenizer.json".to_string(),
+                "onnx/config.json".to_string(),
             ],
             download_url: None,
             expected_size_bytes: None,
             expected_sha256: None,
+            download_files_only: true,
         },
         ModelDef {
             id: GEMMA_MODEL_ID.to_string(),
@@ -166,6 +163,7 @@ pub fn get_defined_models() -> Vec<ModelDef> {
             download_url: Some(GEMMA_DOWNLOAD_URL.to_string()),
             expected_size_bytes: Some(GEMMA_EXPECTED_SIZE_BYTES),
             expected_sha256: Some(GEMMA_EXPECTED_SHA256.to_string()),
+            download_files_only: false,
         },
     ]
 }
@@ -391,19 +389,27 @@ mod tests {
     #[test]
     fn storage_truncated_required_hugging_face_files_are_not_installed() {
         let root = tempfile_root("truncated-tree");
-        let model_dir = super::portable_models_dir(&root).join("kotoba-whisper-v2.0-faster");
-        std::fs::create_dir_all(&model_dir).unwrap();
+        let model_dir = super::portable_models_dir(&root).join("cohere-transcribe-2.0-nano-onnx");
+        std::fs::create_dir_all(model_dir.join("encoder")).unwrap();
+        std::fs::create_dir_all(model_dir.join("cache_init")).unwrap();
+        std::fs::create_dir_all(model_dir.join("decoder")).unwrap();
         for name in [
-            "model.bin",
-            "config.json",
+            "manifest.json",
+            "model_io.json",
+            "frontend.f32",
             "tokenizer.json",
-            "vocabulary.json",
+            "encoder/model.onnx",
+            "encoder/model.onnx.data",
+            "cache_init/model.onnx",
+            "cache_init/model.onnx.data",
+            "decoder/model.onnx",
+            "decoder/model.onnx.data",
         ] {
             std::fs::write(model_dir.join(name), []).unwrap();
         }
         let status = super::ModelManager::scan_models_status(&root, None)
             .into_iter()
-            .find(|model| model.id == "kotoba-whisper-v2.0-faster")
+            .find(|model| model.id == "cohere-transcribe-2.0-nano-onnx")
             .unwrap();
         assert!(
             !status.is_installed,
@@ -415,20 +421,27 @@ mod tests {
     #[test]
     fn storage_manually_placed_runtime_files_are_accepted_without_manifest() {
         let root = tempfile_root("manual-model");
-        let model_dir = super::portable_models_dir(&root).join("kotoba-whisper-v2.0-faster");
-        std::fs::create_dir_all(&model_dir).unwrap();
+        let model_dir = super::portable_models_dir(&root).join("cohere-transcribe-2.0-nano-onnx");
+        std::fs::create_dir_all(model_dir.join("encoder")).unwrap();
+        std::fs::create_dir_all(model_dir.join("cache_init")).unwrap();
+        std::fs::create_dir_all(model_dir.join("decoder")).unwrap();
         for name in [
-            "model.bin",
-            "config.json",
-            "preprocessor_config.json",
+            "manifest.json",
+            "model_io.json",
+            "frontend.f32",
             "tokenizer.json",
-            "vocabulary.json",
+            "encoder/model.onnx",
+            "encoder/model.onnx.data",
+            "cache_init/model.onnx",
+            "cache_init/model.onnx.data",
+            "decoder/model.onnx",
+            "decoder/model.onnx.data",
         ] {
             std::fs::write(model_dir.join(name), b"manual fixture").unwrap();
         }
         let status = super::ModelManager::scan_models_status(&root, None)
             .into_iter()
-            .find(|model| model.id == "kotoba-whisper-v2.0-faster")
+            .find(|model| model.id == "cohere-transcribe-2.0-nano-onnx")
             .unwrap();
         assert!(
             status.is_installed,
@@ -440,7 +453,7 @@ mod tests {
     #[test]
     fn storage_install_manifest_rejects_truncated_and_duplicate_files() {
         let root = tempfile_root("manifest-validation");
-        let model_dir = super::portable_models_dir(&root).join("GLuCoSE-base-ja");
+        let model_dir = super::portable_models_dir(&root).join("multilingual-e5-base-onnx");
         std::fs::create_dir_all(&model_dir).unwrap();
         std::fs::write(model_dir.join("config.json"), b"ok").unwrap();
         let manifest = serde_json::json!({
@@ -1445,6 +1458,15 @@ impl ModelManager {
         // the runtime artifact.  A transient failure or a renamed README must
         // never make an otherwise complete model impossible to install.
         files_to_download.retain(|(path, _)| !is_hf_metadata_file(path));
+        if def.download_files_only {
+            let allow: HashSet<String> = def
+                .check_files
+                .iter()
+                .map(|p| p.replace('\\', "/").to_ascii_lowercase())
+                .collect();
+            files_to_download
+                .retain(|(path, _)| allow.contains(&path.replace('\\', "/").to_ascii_lowercase()));
+        }
         if files_to_download.is_empty() {
             return Err("Hugging Face tree contained no model files".to_string());
         }

@@ -1,5 +1,6 @@
 import type React from "react";
 import { useState, useEffect } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import {
   X,
   Database,
@@ -8,6 +9,7 @@ import {
   Download,
   Plus,
   RefreshCw,
+  HardDrive,
 } from "lucide-react";
 import { LiveLogTerminal } from "../Console/LiveLogTerminal";
 import type { LogEntry } from "../../types";
@@ -32,6 +34,7 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({
   onClearLogs,
 }) => {
   const [managerTab, setManagerTab] = useState<"raw" | "semantic">("raw");
+  const [isOptimizing, setIsOptimizing] = useState(false);
 
   useEffect(() => {
     if (!isOpen && managerTab !== "raw") {
@@ -52,6 +55,27 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({
     isOpen,
     onNotice: legacyState.showNotice,
   });
+
+  const handleOptimizeDb = async () => {
+    if (isOptimizing) return;
+    setIsOptimizing(true);
+    try {
+      const report = await invoke<{
+        before_bytes: number;
+        after_bytes: number;
+        tables_optimized: number;
+      }>("lance_optimize");
+      const beforeMb = (report.before_bytes / (1024 * 1024)).toFixed(1);
+      const afterMb = (report.after_bytes / (1024 * 1024)).toFixed(1);
+      legacyState.showNotice(
+        `LanceDB を最適化しました (${report.tables_optimized}テーブル): ${beforeMb} MB → ${afterMb} MB`,
+      );
+    } catch (e) {
+      legacyState.showNotice(`LanceDB の最適化に失敗しました: ${String(e)}`);
+    } finally {
+      setIsOptimizing(false);
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -89,6 +113,16 @@ export const MemoryModal: React.FC<MemoryModalProps> = ({
               >
                 <Archive className="w-3.5 h-3.5 text-[#38bdf8]" />
                 <span>Backup</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleOptimizeDb()}
+                disabled={isOptimizing}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-[6px] bg-[#1a1b1e] hover:bg-[#23252a] text-[#d0d6e0] border border-[#2e3035] transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+                title="LanceDB の不要な過去バージョンを削除して容量を軽量化します"
+              >
+                <HardDrive className={`w-3.5 h-3.5 text-[#a78bfa] ${isOptimizing ? "animate-pulse" : ""}`} />
+                <span>{isOptimizing ? "Optimizing..." : "Optimize DB"}</span>
               </button>
               <button
                 type="button"

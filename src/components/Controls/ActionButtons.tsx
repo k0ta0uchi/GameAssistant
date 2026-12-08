@@ -82,10 +82,10 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({
         onClick={onRestartWhisper}
         disabled={sessionStarting || enginesInitializing}
         className="w-full flex items-center justify-center gap-2 py-1.5 px-3 linear-btn-ghost text-xs text-[#8a8f98] hover:text-[#d0d6e0] disabled:cursor-wait disabled:opacity-40"
-        title="音声認識エンジン (Whisper) を再起動します"
+        title="音声認識エンジン (Cohere ASR) を再読み込みします"
       >
         <RotateCcw className="w-3.5 h-3.5" />
-        <span>Restart Whisper</span>
+        <span>Reload ASR</span>
       </button>
     </div>
   );

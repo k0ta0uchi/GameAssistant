@@ -83,6 +83,8 @@ pub struct SessionManager {
     tts_mgr: Arc<TtsManager>,
     search_client: Arc<WebSearchClient>,
     pub asr_engine: Arc<AsrEngine>,
+    pub cohere_asr: Arc<crate::cohere_asr::CohereAsrEngine>,
+    pub embedding_engine: Arc<crate::local_embedding::LocalEmbeddingEngine>,
     audio_input_mgr: Arc<AudioInputManager>,
     events: Arc<Mutex<Vec<SessionEvent>>>,
     is_active: Arc<AtomicBool>,
@@ -123,13 +125,16 @@ impl SessionManager {
     pub fn new(root_dir: PathBuf, tts_mgr: Arc<TtsManager>, log_mgr: Arc<LogManager>) -> Self {
         let summary_service = Arc::new(LocalSummaryService::new(root_dir.clone()));
         let asr_engine = Arc::new(AsrEngine::new());
-        asr_engine.ws_client.set_log_manager(log_mgr.clone());
+        let cohere_asr = Arc::new(crate::cohere_asr::CohereAsrEngine::new(root_dir.clone(), log_mgr.clone()));
+        let embedding_engine = Arc::new(crate::local_embedding::LocalEmbeddingEngine::new(root_dir.clone(), log_mgr.clone()));
         Self {
             root_dir,
             ai_client: Arc::new(AiClient::new()),
             tts_mgr,
             search_client: Arc::new(WebSearchClient::new()),
             asr_engine,
+            cohere_asr,
+            embedding_engine,
             audio_input_mgr: Arc::new(AudioInputManager::new(log_mgr.clone())),
             events: Arc::new(Mutex::new(Vec::new())),
             is_active: Arc::new(AtomicBool::new(false)),
@@ -281,7 +286,6 @@ impl SessionManager {
     /// stops intentionally keep ASR warm for the next session.
     pub fn shutdown(&self) {
         self.stop_session();
-        self.asr_engine.ws_client.stop();
     }
 
     pub fn get_events(&self) -> Vec<SessionEvent> {

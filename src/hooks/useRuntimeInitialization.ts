@@ -21,13 +21,13 @@ export const idleRuntimeInitializationStatus = (): RuntimeInitializationStatus =
   stages: [
     {
       id: "asr",
-      label: "ASR / Faster-Whisper",
+      label: "Cohere ASR (Rust ONNX)",
       status: "pending",
       progress: 0,
     },
     {
       id: "embedding",
-      label: "GLuCoSE-base-ja",
+      label: "Multilingual-E5 (ONNX)",
       status: "pending",
       progress: 0,
     },
@@ -178,7 +178,7 @@ export function useRuntimeInitialization({
       if (previous.status === "completed") return previous;
       const next = idleRuntimeInitializationStatus();
       next.status = "running";
-      next.message = "ASR、GLuCoSE、memory-v2を初期化しています。";
+      next.message = "Cohere ASR、Embedding (ONNX)、memory-v2を初期化しています。";
       return next;
     });
     try {

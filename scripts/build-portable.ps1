@@ -87,18 +87,7 @@ if (-not $env:PROTOC -and (Test-Path -LiteralPath $localProtoc)) {
     Write-Host "  Set PROTOC=$($env:PROTOC)" -ForegroundColor Gray
 }
 
-# Ensure uv.exe is present in src-tauri/resources/
-$uvDest = Join-Path $repoRoot "src-tauri\resources\uv.exe"
-if (-not (Test-Path -LiteralPath $uvDest)) {
-    $uvCmd = Get-Command "uv.exe" -ErrorAction SilentlyContinue
-    if ($uvCmd) {
-        Write-Host "  Copying uv.exe from PATH ($($uvCmd.Source)) to resources..." -ForegroundColor Gray
-        $null = New-Item -ItemType Directory -Force -Path (Split-Path -Path $uvDest -Parent)
-        Copy-Item -Path $uvCmd.Source -Destination $uvDest -Force
-    } else {
-        throw "Prerequisite missing: uv.exe not found at $uvDest and not in PATH."
-    }
-}
+# Pure Rust ONNX build: uv.exe is no longer required.
 
 # 3. Frontend build
 if (-not $SkipFrontend) {

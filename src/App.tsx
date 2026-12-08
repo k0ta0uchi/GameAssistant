@@ -172,7 +172,7 @@ function MainApp() {
                     <span className="relative inline-flex rounded-full h-2 w-2 bg-red-500"></span>
                   </span>
                   <span>
-                    ⚠️ 必須モデル（Kotoba-Whisper / Whisper Small / GLuCoSE /
+                    ⚠️ 必須モデル（Cohere ASR / Silero VAD / Multilingual-E5 /
                     Gemma）が未ダウンロードまたは検証待ちです。
                   </span>
                 </div>
