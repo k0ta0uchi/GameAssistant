@@ -2,9 +2,6 @@ name: Portable EXE Build
 
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - "v*"
 
 jobs:
   build-portable:
@@ -57,11 +54,6 @@ jobs:
           shared-key: "windows-portable-release"
           key: ${{ hashFiles('rust-toolchain.toml', '.cargo/config.toml', 'src-tauri/.cargo/config.toml') }}
           cache-all-crates: "true"
-
-      - name: Setup uv
-        uses: astral-sh/setup-uv@v5
-        with:
-          version: "0.8.12"
 
       - name: Build Portable EXE
         id: build
